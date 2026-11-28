@@ -1,0 +1,646 @@
+{
+  "description": "Synthetic Documents",
+  "count": 20,
+  "total_pages": 1,
+  "next_page_url": "https://example.com/api/v1/documents?page=2",
+  "results": [
+    {
+      "title": "Synthetic Federal Document 01",
+      "type": "Rule",
+      "abstract": "Synthetic abstract for federal document 01, describing a fictional regulatory action used only for offline testing.",
+      "document_number": "2026-00001",
+      "html_url": "https://example.com/documents/2026/01/15/synthetic-document-01",
+      "pdf_url": "https://example.com/documents/2026/01/15/synthetic-document-01.pdf",
+      "public_inspection_pdf_url": null,
+      "publication_date": "2026-01-15",
+      "agencies": [
+        {
+          "raw_name": "SYNTHETIC AGENCY 01-01",
+          "name": "Synthetic Agency 01-01",
+          "id": 1001,
+          "url": "https://example.com/agencies/synthetic-agency-01-01",
+          "json_url": "https://example.com/api/v1/agencies/1001",
+          "parent_id": null,
+          "slug": "synthetic-agency-01-01"
+        },
+        {
+          "raw_name": "SYNTHETIC AGENCY 01-02",
+          "name": "Synthetic Agency 01-02",
+          "id": 1002,
+          "url": "https://example.com/agencies/synthetic-agency-01-02",
+          "json_url": "https://example.com/api/v1/agencies/1002",
+          "parent_id": null,
+          "slug": "synthetic-agency-01-02"
+        }
+      ],
+      "excerpts": "Synthetic excerpt for federal document 01."
+    },
+    {
+      "title": "Synthetic Federal Document 02",
+      "type": "Rule",
+      "abstract": "Synthetic abstract for federal document 02, describing a fictional regulatory action used only for offline testing.",
+      "document_number": "2026-00002",
+      "html_url": "https://example.com/documents/2026/01/15/synthetic-document-02",
+      "pdf_url": "https://example.com/documents/2026/01/15/synthetic-document-02.pdf",
+      "public_inspection_pdf_url": null,
+      "publication_date": "2026-01-15",
+      "agencies": [
+        {
+          "raw_name": "SYNTHETIC AGENCY 02-01",
+          "name": "Synthetic Agency 02-01",
+          "id": 1003,
+          "url": "https://example.com/agencies/synthetic-agency-02-01",
+          "json_url": "https://example.com/api/v1/agencies/1003",
+          "parent_id": null,
+          "slug": "synthetic-agency-02-01"
+        },
+        {
+          "raw_name": "SYNTHETIC AGENCY 02-02",
+          "name": "Synthetic Agency 02-02",
+          "id": 1004,
+          "url": "https://example.com/agencies/synthetic-agency-02-02",
+          "json_url": "https://example.com/api/v1/agencies/1004",
+          "parent_id": null,
+          "slug": "synthetic-agency-02-02"
+        }
+      ],
+      "excerpts": "Synthetic excerpt for federal document 02."
+    },
+    {
+      "title": "Synthetic Federal Document 03",
+      "type": "Rule",
+      "abstract": "Synthetic abstract for federal document 03, describing a fictional regulatory action used only for offline testing.",
+      "document_number": "2026-00003",
+      "html_url": "https://example.com/documents/2026/01/15/synthetic-document-03",
+      "pdf_url": "https://example.com/documents/2026/01/15/synthetic-document-03.pdf",
+      "public_inspection_pdf_url": "https://example.com/inspection/synthetic-document-03.pdf",
+      "publication_date": "2026-01-15",
+      "agencies": [
+        {
+          "raw_name": "SYNTHETIC AGENCY 03-01",
+          "name": "Synthetic Agency 03-01",
+          "id": 1005,
+          "url": "https://example.com/agencies/synthetic-agency-03-01",
+          "json_url": "https://example.com/api/v1/agencies/1005",
+          "parent_id": null,
+          "slug": "synthetic-agency-03-01"
+        },
+        {
+          "raw_name": "SYNTHETIC AGENCY 03-02",
+          "name": "Synthetic Agency 03-02",
+          "id": 1006,
+          "url": "https://example.com/agencies/synthetic-agency-03-02",
+          "json_url": "https://example.com/api/v1/agencies/1006",
+          "parent_id": 1000,
+          "slug": "synthetic-agency-03-02"
+        },
+        {
+          "raw_name": "SYNTHETIC AGENCY 03-03",
+          "name": "Synthetic Agency 03-03",
+          "id": 1007,
+          "url": "https://example.com/agencies/synthetic-agency-03-03",
+          "json_url": "https://example.com/api/v1/agencies/1007",
+          "parent_id": null,
+          "slug": "synthetic-agency-03-03"
+        },
+        {
+          "raw_name": "SYNTHETIC AGENCY 03-04",
+          "name": "Synthetic Agency 03-04",
+          "id": 1008,
+          "url": "https://example.com/agencies/synthetic-agency-03-04",
+          "json_url": "https://example.com/api/v1/agencies/1008",
+          "parent_id": null,
+          "slug": "synthetic-agency-03-04"
+        }
+      ],
+      "excerpts": "Synthetic excerpt for federal document 03."
+    },
+    {
+      "title": "Synthetic Federal Document 04",
+      "type": "Notice",
+      "abstract": "Synthetic abstract for federal document 04, describing a fictional regulatory action used only for offline testing.",
+      "document_number": "2026-00004",
+      "html_url": "https://example.com/documents/2026/01/15/synthetic-document-04",
+      "pdf_url": "https://example.com/documents/2026/01/15/synthetic-document-04.pdf",
+      "public_inspection_pdf_url": null,
+      "publication_date": "2026-01-15",
+      "agencies": [
+        {
+          "raw_name": "SYNTHETIC AGENCY 04-01",
+          "name": "Synthetic Agency 04-01",
+          "id": 1009,
+          "url": "https://example.com/agencies/synthetic-agency-04-01",
+          "json_url": "https://example.com/api/v1/agencies/1009",
+          "parent_id": null,
+          "slug": "synthetic-agency-04-01"
+        },
+        {
+          "raw_name": "SYNTHETIC AGENCY 04-02",
+          "name": "Synthetic Agency 04-02",
+          "id": 1010,
+          "url": "https://example.com/agencies/synthetic-agency-04-02",
+          "json_url": "https://example.com/api/v1/agencies/1010",
+          "parent_id": 1000,
+          "slug": "synthetic-agency-04-02"
+        }
+      ],
+      "excerpts": "Synthetic excerpt for federal document 04."
+    },
+    {
+      "title": "Synthetic Federal Document 05",
+      "type": "Notice",
+      "abstract": "Synthetic abstract for federal document 05, describing a fictional regulatory action used only for offline testing.",
+      "document_number": "2026-00005",
+      "html_url": "https://example.com/documents/2026/01/15/synthetic-document-05",
+      "pdf_url": "https://example.com/documents/2026/01/15/synthetic-document-05.pdf",
+      "public_inspection_pdf_url": null,
+      "publication_date": "2026-01-15",
+      "agencies": [
+        {
+          "raw_name": "SYNTHETIC AGENCY 05-01",
+          "name": "Synthetic Agency 05-01",
+          "id": 1011,
+          "url": "https://example.com/agencies/synthetic-agency-05-01",
+          "json_url": "https://example.com/api/v1/agencies/1011",
+          "parent_id": null,
+          "slug": "synthetic-agency-05-01"
+        },
+        {
+          "raw_name": "SYNTHETIC AGENCY 05-02",
+          "name": "Synthetic Agency 05-02",
+          "id": 1012,
+          "url": "https://example.com/agencies/synthetic-agency-05-02",
+          "json_url": "https://example.com/api/v1/agencies/1012",
+          "parent_id": 1000,
+          "slug": "synthetic-agency-05-02"
+        }
+      ],
+      "excerpts": "Synthetic excerpt for federal document 05."
+    },
+    {
+      "title": "Synthetic Federal Document 06",
+      "type": "Notice",
+      "abstract": "Synthetic abstract for federal document 06, describing a fictional regulatory action used only for offline testing.",
+      "document_number": "2026-00006",
+      "html_url": "https://example.com/documents/2026/01/15/synthetic-document-06",
+      "pdf_url": "https://example.com/documents/2026/01/15/synthetic-document-06.pdf",
+      "public_inspection_pdf_url": null,
+      "publication_date": "2026-01-15",
+      "agencies": [
+        {
+          "raw_name": "SYNTHETIC AGENCY 06-01",
+          "name": "Synthetic Agency 06-01",
+          "id": 1013,
+          "url": "https://example.com/agencies/synthetic-agency-06-01",
+          "json_url": "https://example.com/api/v1/agencies/1013",
+          "parent_id": null,
+          "slug": "synthetic-agency-06-01"
+        },
+        {
+          "raw_name": "SYNTHETIC AGENCY 06-02",
+          "name": "Synthetic Agency 06-02",
+          "id": 1014,
+          "url": "https://example.com/agencies/synthetic-agency-06-02",
+          "json_url": "https://example.com/api/v1/agencies/1014",
+          "parent_id": 1000,
+          "slug": "synthetic-agency-06-02"
+        }
+      ],
+      "excerpts": "Synthetic excerpt for federal document 06."
+    },
+    {
+      "title": "Synthetic Federal Document 07",
+      "type": "Notice",
+      "abstract": "Synthetic abstract for federal document 07, describing a fictional regulatory action used only for offline testing.",
+      "document_number": "2026-00007",
+      "html_url": "https://example.com/documents/2026/01/15/synthetic-document-07",
+      "pdf_url": "https://example.com/documents/2026/01/15/synthetic-document-07.pdf",
+      "public_inspection_pdf_url": "https://example.com/inspection/synthetic-document-07.pdf",
+      "publication_date": "2026-01-15",
+      "agencies": [
+        {
+          "raw_name": "SYNTHETIC AGENCY 07-01",
+          "name": "Synthetic Agency 07-01",
+          "id": 1015,
+          "url": "https://example.com/agencies/synthetic-agency-07-01",
+          "json_url": "https://example.com/api/v1/agencies/1015",
+          "parent_id": null,
+          "slug": "synthetic-agency-07-01"
+        },
+        {
+          "raw_name": "SYNTHETIC AGENCY 07-02",
+          "name": "Synthetic Agency 07-02",
+          "id": 1016,
+          "url": "https://example.com/agencies/synthetic-agency-07-02",
+          "json_url": "https://example.com/api/v1/agencies/1016",
+          "parent_id": 1000,
+          "slug": "synthetic-agency-07-02"
+        }
+      ],
+      "excerpts": "Synthetic excerpt for federal document 07."
+    },
+    {
+      "title": "Synthetic Federal Document 08",
+      "type": "Notice",
+      "abstract": "Synthetic abstract for federal document 08, describing a fictional regulatory action used only for offline testing.",
+      "document_number": "2026-00008",
+      "html_url": "https://example.com/documents/2026/01/15/synthetic-document-08",
+      "pdf_url": "https://example.com/documents/2026/01/15/synthetic-document-08.pdf",
+      "public_inspection_pdf_url": null,
+      "publication_date": "2026-01-15",
+      "agencies": [
+        {
+          "raw_name": "SYNTHETIC AGENCY 08-01",
+          "name": "Synthetic Agency 08-01",
+          "id": 1017,
+          "url": "https://example.com/agencies/synthetic-agency-08-01",
+          "json_url": "https://example.com/api/v1/agencies/1017",
+          "parent_id": null,
+          "slug": "synthetic-agency-08-01"
+        },
+        {
+          "raw_name": "SYNTHETIC AGENCY 08-02",
+          "name": "Synthetic Agency 08-02",
+          "id": 1018,
+          "url": "https://example.com/agencies/synthetic-agency-08-02",
+          "json_url": "https://example.com/api/v1/agencies/1018",
+          "parent_id": 1000,
+          "slug": "synthetic-agency-08-02"
+        }
+      ],
+      "excerpts": "Synthetic excerpt for federal document 08."
+    },
+    {
+      "title": "Synthetic Federal Document 09",
+      "type": "Notice",
+      "abstract": "Synthetic abstract for federal document 09, describing a fictional regulatory action used only for offline testing.",
+      "document_number": "2026-00009",
+      "html_url": "https://example.com/documents/2026/01/15/synthetic-document-09",
+      "pdf_url": "https://example.com/documents/2026/01/15/synthetic-document-09.pdf",
+      "public_inspection_pdf_url": null,
+      "publication_date": "2026-01-15",
+      "agencies": [
+        {
+          "raw_name": "SYNTHETIC AGENCY 09-01",
+          "name": "Synthetic Agency 09-01",
+          "id": 1019,
+          "url": "https://example.com/agencies/synthetic-agency-09-01",
+          "json_url": "https://example.com/api/v1/agencies/1019",
+          "parent_id": null,
+          "slug": "synthetic-agency-09-01"
+        },
+        {
+          "raw_name": "SYNTHETIC AGENCY 09-02",
+          "name": "Synthetic Agency 09-02",
+          "id": 1020,
+          "url": "https://example.com/agencies/synthetic-agency-09-02",
+          "json_url": "https://example.com/api/v1/agencies/1020",
+          "parent_id": 1000,
+          "slug": "synthetic-agency-09-02"
+        }
+      ],
+      "excerpts": "Synthetic excerpt for federal document 09."
+    },
+    {
+      "title": "Synthetic Federal Document 10",
+      "type": "Notice",
+      "abstract": "Synthetic abstract for federal document 10, describing a fictional regulatory action used only for offline testing.",
+      "document_number": "2026-00010",
+      "html_url": "https://example.com/documents/2026/01/15/synthetic-document-10",
+      "pdf_url": "https://example.com/documents/2026/01/15/synthetic-document-10.pdf",
+      "public_inspection_pdf_url": null,
+      "publication_date": "2026-01-15",
+      "agencies": [
+        {
+          "raw_name": "SYNTHETIC AGENCY 10-01",
+          "name": "Synthetic Agency 10-01",
+          "id": 1021,
+          "url": "https://example.com/agencies/synthetic-agency-10-01",
+          "json_url": "https://example.com/api/v1/agencies/1021",
+          "parent_id": null,
+          "slug": "synthetic-agency-10-01"
+        },
+        {
+          "raw_name": "SYNTHETIC AGENCY 10-02",
+          "name": "Synthetic Agency 10-02",
+          "id": 1022,
+          "url": "https://example.com/agencies/synthetic-agency-10-02",
+          "json_url": "https://example.com/api/v1/agencies/1022",
+          "parent_id": 1000,
+          "slug": "synthetic-agency-10-02"
+        }
+      ],
+      "excerpts": "Synthetic excerpt for federal document 10."
+    },
+    {
+      "title": "Synthetic Federal Document 11",
+      "type": "Notice",
+      "abstract": "Synthetic abstract for federal document 11, describing a fictional regulatory action used only for offline testing.",
+      "document_number": "2026-00011",
+      "html_url": "https://example.com/documents/2026/01/15/synthetic-document-11",
+      "pdf_url": "https://example.com/documents/2026/01/15/synthetic-document-11.pdf",
+      "public_inspection_pdf_url": null,
+      "publication_date": "2026-01-15",
+      "agencies": [
+        {
+          "raw_name": "SYNTHETIC AGENCY 11-01",
+          "name": "Synthetic Agency 11-01",
+          "id": 1023,
+          "url": "https://example.com/agencies/synthetic-agency-11-01",
+          "json_url": "https://example.com/api/v1/agencies/1023",
+          "parent_id": null,
+          "slug": "synthetic-agency-11-01"
+        },
+        {
+          "raw_name": "SYNTHETIC AGENCY 11-02",
+          "name": "Synthetic Agency 11-02",
+          "id": 1024,
+          "url": "https://example.com/agencies/synthetic-agency-11-02",
+          "json_url": "https://example.com/api/v1/agencies/1024",
+          "parent_id": 1000,
+          "slug": "synthetic-agency-11-02"
+        }
+      ],
+      "excerpts": "Synthetic excerpt for federal document 11."
+    },
+    {
+      "title": "Synthetic Federal Document 12",
+      "type": "Notice",
+      "abstract": "Synthetic abstract for federal document 12, describing a fictional regulatory action used only for offline testing.",
+      "document_number": "2026-00012",
+      "html_url": "https://example.com/documents/2026/01/15/synthetic-document-12",
+      "pdf_url": "https://example.com/documents/2026/01/15/synthetic-document-12.pdf",
+      "public_inspection_pdf_url": null,
+      "publication_date": "2026-01-15",
+      "agencies": [
+        {
+          "raw_name": "SYNTHETIC AGENCY 12-01",
+          "name": "Synthetic Agency 12-01",
+          "id": 1025,
+          "url": "https://example.com/agencies/synthetic-agency-12-01",
+          "json_url": "https://example.com/api/v1/agencies/1025",
+          "parent_id": null,
+          "slug": "synthetic-agency-12-01"
+        },
+        {
+          "raw_name": "SYNTHETIC AGENCY 12-02",
+          "name": "Synthetic Agency 12-02",
+          "id": 1026,
+          "url": "https://example.com/agencies/synthetic-agency-12-02",
+          "json_url": "https://example.com/api/v1/agencies/1026",
+          "parent_id": 1000,
+          "slug": "synthetic-agency-12-02"
+        }
+      ],
+      "excerpts": "Synthetic excerpt for federal document 12."
+    },
+    {
+      "title": "Synthetic Federal Document 13",
+      "type": "Notice",
+      "abstract": "Synthetic abstract for federal document 13, describing a fictional regulatory action used only for offline testing.",
+      "document_number": "2026-00013",
+      "html_url": "https://example.com/documents/2026/01/15/synthetic-document-13",
+      "pdf_url": "https://example.com/documents/2026/01/15/synthetic-document-13.pdf",
+      "public_inspection_pdf_url": null,
+      "publication_date": "2026-01-15",
+      "agencies": [
+        {
+          "raw_name": "SYNTHETIC AGENCY 13-01",
+          "name": "Synthetic Agency 13-01",
+          "id": 1027,
+          "url": "https://example.com/agencies/synthetic-agency-13-01",
+          "json_url": "https://example.com/api/v1/agencies/1027",
+          "parent_id": null,
+          "slug": "synthetic-agency-13-01"
+        },
+        {
+          "raw_name": "SYNTHETIC AGENCY 13-02",
+          "name": "Synthetic Agency 13-02",
+          "id": 1028,
+          "url": "https://example.com/agencies/synthetic-agency-13-02",
+          "json_url": "https://example.com/api/v1/agencies/1028",
+          "parent_id": 1000,
+          "slug": "synthetic-agency-13-02"
+        }
+      ],
+      "excerpts": "Synthetic excerpt for federal document 13."
+    },
+    {
+      "title": "Synthetic Federal Document 14",
+      "type": "Notice",
+      "abstract": "Synthetic abstract for federal document 14, describing a fictional regulatory action used only for offline testing.",
+      "document_number": "2026-00014",
+      "html_url": "https://example.com/documents/2026/01/15/synthetic-document-14",
+      "pdf_url": "https://example.com/documents/2026/01/15/synthetic-document-14.pdf",
+      "public_inspection_pdf_url": null,
+      "publication_date": "2026-01-15",
+      "agencies": [
+        {
+          "raw_name": "SYNTHETIC AGENCY 14-01",
+          "name": "Synthetic Agency 14-01",
+          "id": 1029,
+          "url": "https://example.com/agencies/synthetic-agency-14-01",
+          "json_url": "https://example.com/api/v1/agencies/1029",
+          "parent_id": null,
+          "slug": "synthetic-agency-14-01"
+        },
+        {
+          "raw_name": "SYNTHETIC AGENCY 14-02",
+          "name": "Synthetic Agency 14-02",
+          "id": 1030,
+          "url": "https://example.com/agencies/synthetic-agency-14-02",
+          "json_url": "https://example.com/api/v1/agencies/1030",
+          "parent_id": 1000,
+          "slug": "synthetic-agency-14-02"
+        }
+      ],
+      "excerpts": "Synthetic excerpt for federal document 14."
+    },
+    {
+      "title": "Synthetic Federal Document 15",
+      "type": "Notice",
+      "abstract": "Synthetic abstract for federal document 15, describing a fictional regulatory action used only for offline testing.",
+      "document_number": "2026-00015",
+      "html_url": "https://example.com/documents/2026/01/15/synthetic-document-15",
+      "pdf_url": "https://example.com/documents/2026/01/15/synthetic-document-15.pdf",
+      "public_inspection_pdf_url": null,
+      "publication_date": "2026-01-15",
+      "agencies": [
+        {
+          "raw_name": "SYNTHETIC AGENCY 15-01",
+          "name": "Synthetic Agency 15-01",
+          "id": 1031,
+          "url": "https://example.com/agencies/synthetic-agency-15-01",
+          "json_url": "https://example.com/api/v1/agencies/1031",
+          "parent_id": null,
+          "slug": "synthetic-agency-15-01"
+        },
+        {
+          "raw_name": "SYNTHETIC AGENCY 15-02",
+          "name": "Synthetic Agency 15-02",
+          "id": 1032,
+          "url": "https://example.com/agencies/synthetic-agency-15-02",
+          "json_url": "https://example.com/api/v1/agencies/1032",
+          "parent_id": 1000,
+          "slug": "synthetic-agency-15-02"
+        }
+      ],
+      "excerpts": "Synthetic excerpt for federal document 15."
+    },
+    {
+      "title": "Synthetic Federal Document 16",
+      "type": "Notice",
+      "abstract": "Synthetic abstract for federal document 16, describing a fictional regulatory action used only for offline testing.",
+      "document_number": "2026-00016",
+      "html_url": "https://example.com/documents/2026/01/15/synthetic-document-16",
+      "pdf_url": "https://example.com/documents/2026/01/15/synthetic-document-16.pdf",
+      "public_inspection_pdf_url": null,
+      "publication_date": "2026-01-15",
+      "agencies": [
+        {
+          "raw_name": "SYNTHETIC AGENCY 16-01",
+          "name": "Synthetic Agency 16-01",
+          "id": 1033,
+          "url": "https://example.com/agencies/synthetic-agency-16-01",
+          "json_url": "https://example.com/api/v1/agencies/1033",
+          "parent_id": null,
+          "slug": "synthetic-agency-16-01"
+        },
+        {
+          "raw_name": "SYNTHETIC AGENCY 16-02",
+          "name": "Synthetic Agency 16-02",
+          "id": 1034,
+          "url": "https://example.com/agencies/synthetic-agency-16-02",
+          "json_url": "https://example.com/api/v1/agencies/1034",
+          "parent_id": 1000,
+          "slug": "synthetic-agency-16-02"
+        }
+      ],
+      "excerpts": "Synthetic excerpt for federal document 16."
+    },
+    {
+      "title": "Synthetic Federal Document 17",
+      "type": "Notice",
+      "abstract": "Synthetic abstract for federal document 17, describing a fictional regulatory action used only for offline testing.",
+      "document_number": "2026-00017",
+      "html_url": "https://example.com/documents/2026/01/15/synthetic-document-17",
+      "pdf_url": "https://example.com/documents/2026/01/15/synthetic-document-17.pdf",
+      "public_inspection_pdf_url": null,
+      "publication_date": "2026-01-15",
+      "agencies": [
+        {
+          "raw_name": "SYNTHETIC AGENCY 17-01",
+          "name": "Synthetic Agency 17-01",
+          "id": 1035,
+          "url": "https://example.com/agencies/synthetic-agency-17-01",
+          "json_url": "https://example.com/api/v1/agencies/1035",
+          "parent_id": null,
+          "slug": "synthetic-agency-17-01"
+        },
+        {
+          "raw_name": "SYNTHETIC AGENCY 17-02",
+          "name": "Synthetic Agency 17-02",
+          "id": 1036,
+          "url": "https://example.com/agencies/synthetic-agency-17-02",
+          "json_url": "https://example.com/api/v1/agencies/1036",
+          "parent_id": 1000,
+          "slug": "synthetic-agency-17-02"
+        }
+      ],
+      "excerpts": "Synthetic excerpt for federal document 17."
+    },
+    {
+      "title": "Synthetic Federal Document 18",
+      "type": "Notice",
+      "abstract": "Synthetic abstract for federal document 18, describing a fictional regulatory action used only for offline testing.",
+      "document_number": "2026-00018",
+      "html_url": "https://example.com/documents/2026/01/15/synthetic-document-18",
+      "pdf_url": "https://example.com/documents/2026/01/15/synthetic-document-18.pdf",
+      "public_inspection_pdf_url": "https://example.com/inspection/synthetic-document-18.pdf",
+      "publication_date": "2026-01-15",
+      "agencies": [
+        {
+          "raw_name": "SYNTHETIC AGENCY 18-01",
+          "name": "Synthetic Agency 18-01",
+          "id": 1037,
+          "url": "https://example.com/agencies/synthetic-agency-18-01",
+          "json_url": "https://example.com/api/v1/agencies/1037",
+          "parent_id": null,
+          "slug": "synthetic-agency-18-01"
+        },
+        {
+          "raw_name": "SYNTHETIC AGENCY 18-02",
+          "name": "Synthetic Agency 18-02",
+          "id": 1038,
+          "url": "https://example.com/agencies/synthetic-agency-18-02",
+          "json_url": "https://example.com/api/v1/agencies/1038",
+          "parent_id": 1000,
+          "slug": "synthetic-agency-18-02"
+        }
+      ],
+      "excerpts": "Synthetic excerpt for federal document 18."
+    },
+    {
+      "title": "Synthetic Federal Document 19",
+      "type": "Notice",
+      "abstract": "Synthetic abstract for federal document 19, describing a fictional regulatory action used only for offline testing.",
+      "document_number": "2026-00019",
+      "html_url": "https://example.com/documents/2026/01/15/synthetic-document-19",
+      "pdf_url": "https://example.com/documents/2026/01/15/synthetic-document-19.pdf",
+      "public_inspection_pdf_url": null,
+      "publication_date": "2026-01-15",
+      "agencies": [
+        {
+          "raw_name": "SYNTHETIC AGENCY 19-01",
+          "name": "Synthetic Agency 19-01",
+          "id": 1039,
+          "url": "https://example.com/agencies/synthetic-agency-19-01",
+          "json_url": "https://example.com/api/v1/agencies/1039",
+          "parent_id": null,
+          "slug": "synthetic-agency-19-01"
+        },
+        {
+          "raw_name": "SYNTHETIC AGENCY 19-02",
+          "name": "Synthetic Agency 19-02",
+          "id": 1040,
+          "url": "https://example.com/agencies/synthetic-agency-19-02",
+          "json_url": "https://example.com/api/v1/agencies/1040",
+          "parent_id": 1000,
+          "slug": "synthetic-agency-19-02"
+        }
+      ],
+      "excerpts": "Synthetic excerpt for federal document 19."
+    },
+    {
+      "title": "Synthetic Federal Document 20",
+      "type": "Notice",
+      "abstract": "Synthetic abstract for federal document 20, describing a fictional regulatory action used only for offline testing.",
+      "document_number": "2026-00020",
+      "html_url": "https://example.com/documents/2026/01/15/synthetic-document-20",
+      "pdf_url": "https://example.com/documents/2026/01/15/synthetic-document-20.pdf",
+      "public_inspection_pdf_url": null,
+      "publication_date": "2026-01-15",
+      "agencies": [
+        {
+          "raw_name": "SYNTHETIC AGENCY 20-01",
+          "name": "Synthetic Agency 20-01",
+          "id": 1041,
+          "url": "https://example.com/agencies/synthetic-agency-20-01",
+          "json_url": "https://example.com/api/v1/agencies/1041",
+          "parent_id": null,
+          "slug": "synthetic-agency-20-01"
+        },
+        {
+          "raw_name": "SYNTHETIC AGENCY 20-02",
+          "name": "Synthetic Agency 20-02",
+          "id": 1042,
+          "url": "https://example.com/agencies/synthetic-agency-20-02",
+          "json_url": "https://example.com/api/v1/agencies/1042",
+          "parent_id": 1000,
+          "slug": "synthetic-agency-20-02"
+        }
+      ],
+      "excerpts": "Synthetic excerpt for federal document 20."
+    }
+  ]
+}
