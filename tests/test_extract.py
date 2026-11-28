@@ -6,15 +6,24 @@ import copy
 import hashlib
 import json
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
+import pytest
+
+from source_canary.config import load_config
 from source_canary.extract import (
     MAX_SKELETON_DEPTH,
+    ExtractionResult,
+    extract_json,
     hash_skeleton_paths,
     json_skeleton_paths,
 )
+from source_canary.models import FieldSpec, SourceProfile, TierSpec
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_SOURCES = REPO_ROOT / "sources.toml"
+FieldType = Literal["string", "int", "float", "bool", "url", "iso_date", "regex"]
 
 
 def _load_items(name: str) -> list[dict[str, object]]:
@@ -265,3 +274,491 @@ def test_fedreg_broken_schema_drops_publication_date() -> None:
 
     assert not any(path.startswith("publication_date:") for path in broken)
     assert set(broken) == set(healthy) - {"publication_date:str"}
+
+
+def _payload(name: str) -> bytes:
+    return (FIXTURES / name).read_bytes()
+
+
+def _encode(value: object) -> bytes:
+    return json.dumps(value).encode("utf-8")
+
+
+def _tier(number: int, selector: str) -> TierSpec:
+    return TierSpec(tier=number, selector=selector, description=f"Tier {number}")
+
+
+def _field(
+    name: str,
+    field_type: FieldType,
+    *,
+    selector: str | None = None,
+    pattern: str | None = None,
+    required: bool = False,
+) -> FieldSpec:
+    return FieldSpec(
+        name=name,
+        selector=selector if selector is not None else name,
+        field_type=field_type,
+        pattern=pattern,
+        required=required,
+    )
+
+
+def _profile(
+    *,
+    items_mode: Literal["objects", "columnar"] = "objects",
+    tiers: tuple[TierSpec, ...],
+    fields: tuple[FieldSpec, ...],
+    min_items: int = 1,
+    warn_low_items: int = 1,
+    max_items: int = 100,
+) -> SourceProfile:
+    return SourceProfile(
+        name="Synthetic Source",
+        url="https://example.com/items.json",
+        kind="json",
+        enabled=True,
+        items_mode=items_mode,
+        min_items=min_items,
+        warn_low_items=warn_low_items,
+        max_items=max_items,
+        tiers=tiers,
+        fields=fields,
+    )
+
+
+def _with(profile: SourceProfile, **updates: object) -> SourceProfile:
+    return SourceProfile.model_validate({**profile.model_dump(), **updates})
+
+
+@pytest.fixture(scope="module")
+def repo_profiles() -> dict[str, SourceProfile]:
+    config = load_config(
+        REPO_SOURCES,
+        environ={},
+        dotenv_path=FIXTURES / ".env-absent",
+    )
+    return config.sources
+
+
+def test_fedreg_healthy_extracts_tier_one_with_full_required_coverage(
+    repo_profiles: dict[str, SourceProfile],
+) -> None:
+    profile = repo_profiles["fedreg_documents"]
+    result = extract_json(_payload("fedreg_documents_healthy.json"), profile)
+
+    assert isinstance(result, ExtractionResult)
+    assert result.matched_tier == 1
+    assert result.item_count == 20
+    assert result.failure is None
+    assert result.error_message is None
+    for field_name in ("document_number", "title", "type", "publication_date", "html_url"):
+        assert result.field_coverage[field_name] == pytest.approx(1.0)
+    assert result.field_coverage["abstract"] == pytest.approx(1.0)
+
+    expected_paths = json_skeleton_paths(_load_items("fedreg_documents_healthy.json"))
+    assert result.skeleton_paths == expected_paths
+    assert result.skeleton_hash == hash_skeleton_paths(expected_paths)
+
+
+def test_fedreg_changed_adds_extension_path_and_changes_hash(
+    repo_profiles: dict[str, SourceProfile],
+) -> None:
+    profile = repo_profiles["fedreg_documents"]
+    healthy = extract_json(_payload("fedreg_documents_healthy.json"), profile)
+    changed = extract_json(_payload("fedreg_documents_changed.json"), profile)
+
+    assert changed.matched_tier == 1
+    assert changed.item_count == 20
+    assert changed.failure is None
+    assert "fixture_extension:str" in changed.skeleton_paths
+    assert changed.skeleton_hash is not None
+    assert healthy.skeleton_hash is not None
+    assert changed.skeleton_hash != healthy.skeleton_hash
+
+
+def test_fedreg_broken_schema_reports_required_field_failures_with_skeleton(
+    repo_profiles: dict[str, SourceProfile],
+) -> None:
+    profile = repo_profiles["fedreg_documents"]
+    result = extract_json(_payload("fedreg_documents_broken_schema.json"), profile)
+
+    assert result.matched_tier == 1
+    assert result.item_count == 20
+    assert result.failure == "schema_validation_failed"
+    assert result.field_coverage["publication_date"] == pytest.approx(0.0)
+    assert result.field_coverage["html_url"] == pytest.approx(0.95)
+    assert result.skeleton_hash is not None
+    assert result.skeleton_paths
+    assert result.error_message is not None
+    assert "publication_date" in result.error_message
+    assert "html_url" in result.error_message
+
+
+def test_sec_healthy_extracts_columnar_rows_and_optional_coverage(
+    repo_profiles: dict[str, SourceProfile],
+) -> None:
+    profile = repo_profiles["sec_edgar_submissions"]
+    result = extract_json(_payload("sec_edgar_submissions_healthy.json"), profile)
+
+    assert result.matched_tier == 1
+    assert result.item_count == 60
+    assert result.failure is None
+    assert result.error_message is None
+    for field_name in ("accessionNumber", "filingDate", "form", "primaryDocument"):
+        assert result.field_coverage[field_name] == pytest.approx(1.0)
+    assert result.field_coverage["reportDate"] == pytest.approx(43 / 60)
+    assert result.skeleton_hash is not None
+
+
+def test_sec_broken_ragged_columns_fail_without_projection(
+    repo_profiles: dict[str, SourceProfile],
+) -> None:
+    profile = repo_profiles["sec_edgar_submissions"]
+    result = extract_json(_payload("sec_edgar_submissions_broken_ragged.json"), profile)
+
+    assert result.matched_tier == 1
+    assert result.item_count == 0
+    assert result.failure == "schema_validation_failed"
+    assert result.field_coverage == {}
+    assert result.skeleton_hash is None
+    assert result.skeleton_paths == ()
+    assert result.error_message is not None
+
+
+@pytest.mark.parametrize("payload", [b"{not-json", b"\xff\xfe\xfa"])
+def test_invalid_json_returns_parse_error(
+    repo_profiles: dict[str, SourceProfile],
+    payload: bytes,
+) -> None:
+    result = extract_json(payload, repo_profiles["fedreg_documents"])
+
+    assert result.matched_tier is None
+    assert result.item_count == 0
+    assert result.field_coverage == {}
+    assert result.skeleton_hash is None
+    assert result.skeleton_paths == ()
+    assert result.failure == "parse_error"
+    assert result.error_message is not None
+
+
+def test_no_matching_tier_returns_no_tier_match(
+    repo_profiles: dict[str, SourceProfile],
+) -> None:
+    profile = _with(
+        repo_profiles["fedreg_documents"],
+        tiers=(_tier(1, "missing.path"), _tier(2, "count")),
+    )
+
+    result = extract_json(_payload("fedreg_documents_healthy.json"), profile)
+
+    assert result.matched_tier is None
+    assert result.item_count == 0
+    assert result.field_coverage == {}
+    assert result.skeleton_hash is None
+    assert result.skeleton_paths == ()
+    assert result.failure == "no_tier_match"
+    assert result.error_message is not None
+
+
+@pytest.mark.parametrize("tier_one_selector", ["absent", "empty_results", "empty_table"])
+def test_empty_or_missing_tier_one_falls_back_to_tier_two(
+    repo_profiles: dict[str, SourceProfile],
+    tier_one_selector: str,
+) -> None:
+    parsed = json.loads(_payload("fedreg_documents_healthy.json"))
+    parsed["empty_results"] = []
+    parsed["empty_table"] = {}
+    profile = _with(
+        repo_profiles["fedreg_documents"],
+        tiers=(_tier(1, tier_one_selector), _tier(2, "results")),
+    )
+
+    result = extract_json(_encode(parsed), profile)
+
+    assert result.matched_tier == 2
+    assert result.item_count == 20
+    assert result.failure is None
+
+
+def test_bad_item_shape_in_matching_tier_one_does_not_fall_back(
+    repo_profiles: dict[str, SourceProfile],
+) -> None:
+    parsed = json.loads(_payload("fedreg_documents_healthy.json"))
+    profile = _with(
+        repo_profiles["fedreg_documents"],
+        tiers=(_tier(1, "primary"), _tier(2, "results")),
+    )
+    payload = _encode({"primary": [1, 2], "results": parsed["results"]})
+
+    result = extract_json(payload, profile)
+
+    assert result.matched_tier == 1
+    assert result.item_count == 2
+    assert result.failure == "schema_validation_failed"
+    assert result.field_coverage == {}
+    assert result.skeleton_hash is None
+    assert result.skeleton_paths == ()
+
+
+def test_object_mode_rejects_non_object_elements_without_leaking_values(
+    repo_profiles: dict[str, SourceProfile],
+) -> None:
+    profile = repo_profiles["fedreg_documents"]
+    payload = _encode({"results": [{"title": "ok"}, "TOP-SECRET-VALUE"]})
+
+    result = extract_json(payload, profile)
+
+    assert result.matched_tier == 1
+    assert result.item_count == 2
+    assert result.failure == "schema_validation_failed"
+    assert result.field_coverage == {}
+    assert result.skeleton_hash is None
+    assert result.skeleton_paths == ()
+    assert result.error_message is not None
+    assert "TOP-SECRET-VALUE" not in result.error_message
+
+
+def test_columnar_mode_rejects_non_list_column_value(
+    repo_profiles: dict[str, SourceProfile],
+) -> None:
+    profile = repo_profiles["sec_edgar_submissions"]
+    payload = _encode(
+        {
+            "filings": {
+                "recent": {
+                    "accessionNumber": ["0001", "0002"],
+                    "form": "TOP-SECRET-VALUE",
+                }
+            }
+        }
+    )
+
+    result = extract_json(payload, profile)
+
+    assert result.matched_tier == 1
+    assert result.item_count == 0
+    assert result.failure == "schema_validation_failed"
+    assert result.field_coverage == {}
+    assert result.skeleton_hash is None
+    assert result.skeleton_paths == ()
+    assert result.error_message is not None
+    assert "TOP-SECRET-VALUE" not in result.error_message
+
+
+def test_missing_required_column_yields_zero_coverage_and_failure(
+    repo_profiles: dict[str, SourceProfile],
+) -> None:
+    profile = repo_profiles["sec_edgar_submissions"]
+    payload = _encode(
+        {
+            "filings": {
+                "recent": {
+                    "filingDate": ["2026-01-15", "2026-01-16"],
+                    "form": ["10-K", "8-K"],
+                    "primaryDocument": ["one.htm", "two.htm"],
+                }
+            }
+        }
+    )
+
+    result = extract_json(payload, profile)
+
+    assert result.matched_tier == 1
+    assert result.item_count == 2
+    assert result.failure == "schema_validation_failed"
+    assert result.field_coverage["accessionNumber"] == pytest.approx(0.0)
+    assert result.field_coverage["filingDate"] == pytest.approx(1.0)
+    assert result.field_coverage["form"] == pytest.approx(1.0)
+    assert result.field_coverage["primaryDocument"] == pytest.approx(1.0)
+    assert result.field_coverage["reportDate"] == pytest.approx(0.0)
+    assert result.skeleton_hash is not None
+    assert result.error_message is not None
+    assert "accessionNumber" in result.error_message
+
+
+def test_missing_optional_column_yields_zero_coverage_without_failure(
+    repo_profiles: dict[str, SourceProfile],
+) -> None:
+    profile = repo_profiles["sec_edgar_submissions"]
+    payload = _encode(
+        {
+            "filings": {
+                "recent": {
+                    "accessionNumber": ["0001", "0002"],
+                    "filingDate": ["2026-01-15", "2026-01-16"],
+                    "form": ["10-K", "8-K"],
+                    "primaryDocument": ["one.htm", "two.htm"],
+                }
+            }
+        }
+    )
+
+    result = extract_json(payload, profile)
+
+    assert result.matched_tier == 1
+    assert result.item_count == 2
+    assert result.failure is None
+    assert result.error_message is None
+    assert result.field_coverage["reportDate"] == pytest.approx(0.0)
+    for field_name in ("accessionNumber", "filingDate", "form", "primaryDocument"):
+        assert result.field_coverage[field_name] == pytest.approx(1.0)
+    assert result.skeleton_hash is not None
+
+
+def test_ragged_columns_fail_without_projection() -> None:
+    profile = _profile(
+        items_mode="columnar",
+        tiers=(_tier(1, "rows"),),
+        fields=(),
+    )
+    payload = _encode({"rows": {"first": [1, 2], "second": [1]}})
+
+    result = extract_json(payload, profile)
+
+    assert result.matched_tier == 1
+    assert result.item_count == 0
+    assert result.failure == "schema_validation_failed"
+    assert result.field_coverage == {}
+    assert result.skeleton_hash is None
+    assert result.skeleton_paths == ()
+
+
+def test_columnar_zero_rows_is_not_an_extraction_failure(
+    repo_profiles: dict[str, SourceProfile],
+) -> None:
+    profile = repo_profiles["sec_edgar_submissions"]
+    columns = ("accessionNumber", "filingDate", "form", "primaryDocument", "reportDate")
+    empty_columns: dict[str, list[object]] = {name: [] for name in columns}
+    payload = _encode({"filings": {"recent": empty_columns}})
+
+    result = extract_json(payload, profile)
+
+    assert result.matched_tier == 1
+    assert result.item_count == 0
+    assert result.failure is None
+    assert result.error_message is None
+    for field_name in columns:
+        assert result.field_coverage[field_name] == pytest.approx(0.0)
+    assert result.skeleton_paths == ()
+    assert result.skeleton_hash == hash_skeleton_paths([])
+
+
+def test_field_type_validation_covers_all_supported_types() -> None:
+    profile = _profile(
+        tiers=(_tier(1, "rows"),),
+        fields=(
+            _field("string_value", "string"),
+            _field("int_value", "int"),
+            _field("float_value", "float"),
+            _field("bool_value", "bool"),
+            _field("url_value", "url"),
+            _field("date_value", "iso_date"),
+            _field("regex_value", "regex", pattern=r"^[A-Z]{3}-\d{3}$"),
+        ),
+    )
+    rows = [
+        {
+            "string_value": " hello ",
+            "int_value": 1,
+            "float_value": 1.25,
+            "bool_value": True,
+            "url_value": "https://example.com/item",
+            "date_value": "2026-01-15",
+            "regex_value": "ABC-123",
+        },
+        {
+            "string_value": "   ",
+            "int_value": True,
+            "float_value": False,
+            "bool_value": 1,
+            "url_value": "ftp://example.com/item",
+            "date_value": "2026-13-40",
+            "regex_value": "xyz",
+        },
+        {
+            "string_value": 123,
+            "int_value": 1.5,
+            "float_value": "1.25",
+            "bool_value": "true",
+            "url_value": "https:///item",
+            "date_value": "20260115",
+            "regex_value": "",
+        },
+        {
+            "string_value": "world",
+            "int_value": 7,
+            "float_value": 2,
+            "bool_value": False,
+            "url_value": "http://example.org/item",
+            "date_value": "2024-02-29",
+            "regex_value": "DEF-456",
+        },
+    ]
+
+    result = extract_json(_encode({"rows": rows}), profile)
+
+    assert result.item_count == 4
+    assert result.failure is None
+    for field_name in (
+        "string_value",
+        "int_value",
+        "float_value",
+        "bool_value",
+        "url_value",
+        "date_value",
+        "regex_value",
+    ):
+        assert result.field_coverage[field_name] == pytest.approx(0.5)
+
+
+def test_pattern_validation_uses_regex_search() -> None:
+    profile = _profile(
+        tiers=(_tier(1, "rows"),),
+        fields=(
+            _field("message", "string", pattern=r"foo\d+"),
+            _field("code", "regex", pattern=r"code-\d{3}"),
+        ),
+    )
+    rows = [
+        {"message": "prefix foo123 suffix", "code": "prefix code-456 suffix"},
+        {"message": "FOO123", "code": "code-x"},
+        {"message": "foo", "code": "code-1"},
+    ]
+
+    result = extract_json(_encode({"rows": rows}), profile)
+
+    assert result.item_count == 3
+    assert result.failure is None
+    assert result.field_coverage["message"] == pytest.approx(1 / 3)
+    assert result.field_coverage["code"] == pytest.approx(1 / 3)
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        {"min_items": 100, "warn_low_items": 100, "max_items": 300},
+        {"min_items": 5, "warn_low_items": 100, "max_items": 300},
+        {"min_items": 1, "warn_low_items": 1, "max_items": 5},
+    ],
+)
+def test_extraction_does_not_enforce_cardinality_bounds(
+    repo_profiles: dict[str, SourceProfile],
+    bounds: dict[str, int],
+) -> None:
+    profile = _with(repo_profiles["fedreg_documents"], **bounds)
+
+    result = extract_json(_payload("fedreg_documents_healthy.json"), profile)
+
+    assert result.matched_tier == 1
+    assert result.item_count == 20
+    assert result.failure is None
+    assert result.field_coverage["document_number"] == pytest.approx(1.0)
+
+
+def test_extract_json_rejects_non_json_profiles(
+    repo_profiles: dict[str, SourceProfile],
+) -> None:
+    with pytest.raises(ValueError):
+        extract_json(b"{}", repo_profiles["datagov_datasets"])
