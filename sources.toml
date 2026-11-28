@@ -1,0 +1,154 @@
+[settings]
+user_agent = "source-canary/0.1.0 (+https://github.com/example/source-canary)"
+timeout_seconds = 15.0
+min_interval_seconds = 1.0
+max_response_bytes = 5242880
+allowed_hosts = [
+    "www.federalregister.gov",
+    "data.sec.gov",
+    "catalog.data.gov",
+]
+
+[sources.fedreg_documents]
+name = "Federal Register Documents API"
+url = "https://www.federalregister.gov/api/v1/documents.json?per_page=20"
+kind = "json"
+enabled = true
+items_mode = "objects"
+min_items = 5
+warn_low_items = 15
+max_items = 50
+
+[[sources.fedreg_documents.tiers]]
+tier = 1
+selector = "results"
+description = "Primary v1 documents results array"
+
+[[sources.fedreg_documents.fields]]
+name = "document_number"
+selector = "document_number"
+field_type = "string"
+required = true
+
+[[sources.fedreg_documents.fields]]
+name = "title"
+selector = "title"
+field_type = "string"
+required = true
+
+[[sources.fedreg_documents.fields]]
+name = "type"
+selector = "type"
+field_type = "string"
+required = true
+
+[[sources.fedreg_documents.fields]]
+name = "publication_date"
+selector = "publication_date"
+field_type = "iso_date"
+required = true
+
+[[sources.fedreg_documents.fields]]
+name = "html_url"
+selector = "html_url"
+field_type = "url"
+required = true
+
+[[sources.fedreg_documents.fields]]
+name = "abstract"
+selector = "abstract"
+field_type = "string"
+required = false
+
+[sources.sec_edgar_submissions]
+name = "SEC EDGAR Company Submissions (Apple Inc.)"
+url = "https://data.sec.gov/submissions/CIK0000320193.json"
+kind = "json"
+enabled = true
+items_mode = "columnar"
+min_items = 50
+warn_low_items = 200
+max_items = 2000
+headers = { User-Agent = "${SEC_USER_AGENT}" }
+
+[[sources.sec_edgar_submissions.tiers]]
+tier = 1
+selector = "filings.recent"
+description = "Primary columnar recent filings table"
+
+[[sources.sec_edgar_submissions.fields]]
+name = "accessionNumber"
+selector = "accessionNumber"
+field_type = "string"
+required = true
+
+[[sources.sec_edgar_submissions.fields]]
+name = "filingDate"
+selector = "filingDate"
+field_type = "iso_date"
+required = true
+
+[[sources.sec_edgar_submissions.fields]]
+name = "form"
+selector = "form"
+field_type = "string"
+required = true
+
+[[sources.sec_edgar_submissions.fields]]
+name = "primaryDocument"
+selector = "primaryDocument"
+field_type = "string"
+required = true
+
+[[sources.sec_edgar_submissions.fields]]
+name = "reportDate"
+selector = "reportDate"
+field_type = "string"
+required = false
+
+[sources.datagov_datasets]
+name = "Data.gov Catalog Dataset Listing"
+url = "https://catalog.data.gov/"
+kind = "html"
+enabled = true
+min_items = 5
+warn_low_items = 15
+max_items = 50
+
+[[sources.datagov_datasets.tiers]]
+tier = 1
+selector = "li.organization-datasets__item"
+description = "Primary Data.gov homepage dataset list item container"
+
+[[sources.datagov_datasets.tiers]]
+tier = 2
+selector = "div.dataset-content"
+description = "Fallback inner dataset content container"
+
+[[sources.datagov_datasets.fields]]
+name = "title"
+selector = "h2.usa-collection__heading a, .usa-collection__heading a"
+attr = "text"
+field_type = "string"
+required = true
+
+[[sources.datagov_datasets.fields]]
+name = "dataset_url"
+selector = "h2.usa-collection__heading a, .usa-collection__heading a"
+attr = "href"
+field_type = "string"
+required = true
+
+[[sources.datagov_datasets.fields]]
+name = "organization"
+selector = "li.usa-collection__meta-item a[href^=\"/organization/\"], .usa-collection__meta-item a"
+attr = "text"
+field_type = "string"
+required = false
+
+[[sources.datagov_datasets.fields]]
+name = "notes"
+selector = "p.usa-collection__description"
+attr = "text"
+field_type = "string"
+required = false
