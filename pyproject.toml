@@ -5,7 +5,9 @@ description = "Standalone, reproducible Python package harness."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "httpx>=0.28.1",
     "pydantic>=2.8.0",
+    "selectolax>=0.3.21",
 ]
 
 [project.scripts]
@@ -15,7 +17,6 @@ source-canary = "source_canary.cli:main"
 dev = [
     "basedpyright>=1.18.0",
     "pytest>=8.3.0",
-    "pytest-asyncio>=0.24.0",
     "ruff>=0.6.0",
 ]
 
@@ -40,6 +41,4 @@ pythonVersion = "3.12"
 include = ["src", "tests"]
 
 [tool.pytest.ini_options]
-asyncio_mode = "auto"
-asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]

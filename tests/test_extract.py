@@ -1,4 +1,4 @@
-"""Tests for item-invariant JSON skeleton path collection and hashing."""
+"""Tests for item-invariant JSON and HTML skeleton path collection and hashing."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from source_canary.config import load_config
 from source_canary.extract import (
     MAX_SKELETON_DEPTH,
     ExtractionResult,
+    extract_html,
     extract_json,
     hash_skeleton_paths,
     json_skeleton_paths,
@@ -330,6 +331,83 @@ def _profile(
 
 def _with(profile: SourceProfile, **updates: object) -> SourceProfile:
     return SourceProfile.model_validate({**profile.model_dump(), **updates})
+
+
+def _html_field(
+    name: str,
+    selector: str,
+    *,
+    attr: str | None = None,
+    field_type: FieldType = "string",
+    pattern: str | None = None,
+    required: bool = False,
+) -> FieldSpec:
+    return FieldSpec(
+        name=name,
+        selector=selector,
+        attr=attr,
+        field_type=field_type,
+        pattern=pattern,
+        required=required,
+    )
+
+
+def _html_profile(
+    *,
+    tiers: tuple[TierSpec, ...],
+    fields: tuple[FieldSpec, ...],
+    min_items: int = 1,
+    warn_low_items: int = 1,
+    max_items: int = 100,
+) -> SourceProfile:
+    return SourceProfile(
+        name="Synthetic HTML Source",
+        url="https://example.com/",
+        kind="html",
+        enabled=True,
+        min_items=min_items,
+        warn_low_items=warn_low_items,
+        max_items=max_items,
+        tiers=tiers,
+        fields=fields,
+    )
+
+
+def _card(
+    *,
+    title: str = "Synthetic Dataset",
+    href: str | None = "/dataset/synthetic-dataset",
+    organization: str = "Synthetic Organization",
+    notes: str | None = "Synthetic description.",
+    resources: int = 2,
+    badge: bool = False,
+) -> str:
+    href_attr = f' href="{href}"' if href is not None else ""
+    badge_html = '<span class="dataset-badge">New</span>' if badge else ""
+    notes_html = f'<p class="notes">{notes}</p>' if notes is not None else ""
+    resource_items = "".join(
+        f'<li><a class="resource" href="{href or "/dataset/synthetic-dataset"}">R{i}</a></li>'
+        for i in range(resources)
+    )
+    return (
+        '<li class="card item">'
+        '<div class="content">'
+        '<h2 class="heading">'
+        f'<a class="link"{href_attr}>{title}</a>'
+        "</h2>"
+        f'<span class="org">{organization}</span>'
+        f"{badge_html}"
+        f"{notes_html}"
+        '<ul class="resources">'
+        f"{resource_items}"
+        "</ul>"
+        "</div>"
+        "</li>"
+    )
+
+
+def _html_page(*cards: str) -> str:
+    return f'<ul class="card-list">{"".join(cards)}</ul>'
 
 
 @pytest.fixture(scope="module")
@@ -762,3 +840,378 @@ def test_extract_json_rejects_non_json_profiles(
 ) -> None:
     with pytest.raises(ValueError):
         extract_json(b"{}", repo_profiles["datagov_datasets"])
+
+
+DATAGOV_FIELDS = ("title", "dataset_url", "organization", "notes")
+
+
+def _card_fields() -> tuple[FieldSpec, ...]:
+    return (
+        _html_field("title", "h2.heading a", required=True),
+        _html_field("dataset_url", "h2.heading a", attr="href", required=True),
+        _html_field("organization", "span.org"),
+        _html_field("notes", "p.notes"),
+    )
+
+
+def test_datagov_healthy_extracts_tier_one_with_full_coverage(
+    repo_profiles: dict[str, SourceProfile],
+) -> None:
+    profile = repo_profiles["datagov_datasets"]
+    result = extract_html(_payload("datagov_datasets_healthy.html"), profile)
+
+    assert isinstance(result, ExtractionResult)
+    assert result.matched_tier == 1
+    assert result.item_count == 20
+    assert result.failure is None
+    assert result.error_message is None
+    for field_name in DATAGOV_FIELDS:
+        assert result.field_coverage[field_name] == pytest.approx(1.0)
+    assert result.skeleton_hash is not None
+    assert result.skeleton_paths
+
+
+def test_datagov_healthy_container_token_is_normalized(
+    repo_profiles: dict[str, SourceProfile],
+) -> None:
+    result = extract_html(
+        _payload("datagov_datasets_healthy.html"),
+        repo_profiles["datagov_datasets"],
+    )
+
+    assert (
+        "container:li.margin-0.organization-datasets__item.usa-collection__item"
+        in result.skeleton_paths
+    )
+
+
+def test_datagov_healthy_emits_all_field_binding_tokens(
+    repo_profiles: dict[str, SourceProfile],
+) -> None:
+    result = extract_html(
+        _payload("datagov_datasets_healthy.html"),
+        repo_profiles["datagov_datasets"],
+    )
+
+    assert {
+        "field:title:a.usa-link@text",
+        "field:dataset_url:a.usa-link@href",
+        "field:organization:a.usa-link@text",
+        "field:notes:p.usa-collection__description@text",
+    } <= set(result.skeleton_paths)
+
+
+def test_datagov_changed_adds_badge_and_changes_hash(
+    repo_profiles: dict[str, SourceProfile],
+) -> None:
+    profile = repo_profiles["datagov_datasets"]
+    healthy = extract_html(_payload("datagov_datasets_healthy.html"), profile)
+    changed = extract_html(_payload("datagov_datasets_changed.html"), profile)
+
+    assert changed.matched_tier == 1
+    assert changed.item_count == 20
+    assert changed.failure is None
+    for field_name in DATAGOV_FIELDS:
+        assert changed.field_coverage[field_name] == pytest.approx(1.0)
+    assert changed.skeleton_hash is not None
+    assert healthy.skeleton_hash is not None
+    assert changed.skeleton_hash != healthy.skeleton_hash
+    assert any("span.dataset-badge" in path for path in changed.skeleton_paths)
+    assert (
+        "container:li.margin-0.organization-datasets__item.usa-collection__item"
+        in changed.skeleton_paths
+    )
+
+
+def test_volatile_classes_are_ignored_and_do_not_change_skeleton(
+    repo_profiles: dict[str, SourceProfile],
+) -> None:
+    profile = repo_profiles["datagov_datasets"]
+    baseline_payload = (FIXTURES / "datagov_datasets_healthy.html").read_text(encoding="utf-8")
+    noisy_payload = baseline_payload.replace(
+        'class="usa-collection__item organization-datasets__item margin-0"',
+        'class="123 usa-collection__item organization-datasets__item margin-0 '
+        'css-123abc data-v-99"',
+    ).replace(
+        'class="usa-link"',
+        'class="usa-link sc-volatile jsx-abc css-123abc data-v-99 456"',
+    )
+
+    baseline = extract_html(baseline_payload, profile)
+    noisy = extract_html(noisy_payload, profile)
+
+    assert noisy.skeleton_paths == baseline.skeleton_paths
+    assert noisy.skeleton_hash == baseline.skeleton_hash
+    assert all(
+        "css-123abc" not in path and "data-v-99" not in path for path in noisy.skeleton_paths
+    )
+
+
+def test_datagov_degraded_tier2_matches_fallback_containers(
+    repo_profiles: dict[str, SourceProfile],
+) -> None:
+    result = extract_html(
+        _payload("datagov_datasets_degraded_tier2.html"),
+        repo_profiles["datagov_datasets"],
+    )
+
+    assert result.matched_tier == 2
+    assert result.item_count == 20
+    assert result.failure is None
+    for field_name in DATAGOV_FIELDS:
+        assert result.field_coverage[field_name] == pytest.approx(1.0)
+    assert result.skeleton_hash is not None
+    assert result.skeleton_paths
+
+
+def test_datagov_broken_returns_no_tier_match(
+    repo_profiles: dict[str, SourceProfile],
+) -> None:
+    result = extract_html(
+        _payload("datagov_datasets_broken.html"),
+        repo_profiles["datagov_datasets"],
+    )
+
+    assert result.matched_tier is None
+    assert result.item_count == 0
+    assert result.field_coverage == {}
+    assert result.skeleton_hash is None
+    assert result.skeleton_paths == ()
+    assert result.failure == "no_tier_match"
+    assert result.error_message is not None
+
+
+def test_html_skeleton_is_invariant_to_item_count() -> None:
+    profile = _html_profile(
+        tiers=(_tier(1, "li.card"),),
+        fields=_card_fields(),
+    )
+
+    single = extract_html(_html_page(_card()), profile)
+    multiple = extract_html(_html_page(*(_card() for _ in range(5))), profile)
+
+    assert single.item_count == 1
+    assert multiple.item_count == 5
+    assert single.skeleton_paths == multiple.skeleton_paths
+    assert single.skeleton_hash == multiple.skeleton_hash
+
+
+def test_html_skeleton_is_invariant_to_value_turnover() -> None:
+    profile = _html_profile(
+        tiers=(_tier(1, "li.card"),),
+        fields=_card_fields(),
+    )
+    baseline = extract_html(
+        _html_page(
+            _card(
+                title="Alpha Dataset",
+                href="/dataset/alpha",
+                organization="Alpha Organization",
+                notes="Alpha description.",
+                resources=1,
+            )
+        ),
+        profile,
+    )
+    turned_over = extract_html(
+        _html_page(
+            _card(
+                title="Omega Dataset",
+                href="/dataset/omega",
+                organization="Omega Organization",
+                notes="Omega description.",
+                resources=4,
+            )
+        ),
+        profile,
+    )
+
+    assert turned_over.skeleton_paths == baseline.skeleton_paths
+    assert turned_over.skeleton_hash == baseline.skeleton_hash
+
+
+def test_html_structural_change_adds_badge_path_and_changes_hash() -> None:
+    profile = _html_profile(
+        tiers=(_tier(1, "li.card"),),
+        fields=_card_fields(),
+    )
+    baseline = extract_html(_html_page(_card()), profile)
+    changed = extract_html(_html_page(_card(badge=True)), profile)
+
+    assert changed.skeleton_hash != baseline.skeleton_hash
+    assert any("span.dataset-badge" in path for path in changed.skeleton_paths)
+    assert not any("span.dataset-badge" in path for path in baseline.skeleton_paths)
+
+
+def test_unreferenced_data_and_analytics_attributes_do_not_affect_skeleton() -> None:
+    profile = _html_profile(
+        tiers=(_tier(1, "li.card"),),
+        fields=(_html_field("title", "h2.heading a", required=True),),
+    )
+    plain = (
+        '<ul><li class="card"><div class="content"><h2 class="heading">'
+        '<a class="link" href="/dataset/one">Title</a></h2></div></li></ul>'
+    )
+    noisy = (
+        '<ul><li class="card" data-analytics="card" data-track="abc" '
+        'style="color:red" id="card-one"><div class="content">'
+        '<h2 class="heading" data-section="title"><a class="link" href="/dataset/one" '
+        'data-analytics="click" data-track="xyz">Title</a></h2></div></li></ul>'
+    )
+
+    baseline = extract_html(plain, profile)
+    noisy_result = extract_html(noisy, profile)
+
+    assert noisy_result.skeleton_paths == baseline.skeleton_paths
+    assert noisy_result.skeleton_hash == baseline.skeleton_hash
+    assert all("data-" not in path for path in noisy_result.skeleton_paths)
+    assert all("[style]" not in path and "[id]" not in path for path in noisy_result.skeleton_paths)
+
+
+def test_referenced_data_attribute_is_allowed_in_paths_and_field_token() -> None:
+    profile = _html_profile(
+        tiers=(_tier(1, "li.card"),),
+        fields=(_html_field("dataset_id", "a.link", attr="data-id", required=True),),
+    )
+    payload = (
+        '<ul><li class="card"><div class="content"><h2 class="heading">'
+        '<a class="link" href="/dataset/one" data-id="ds-001">Title</a>'
+        "</h2></div></li></ul>"
+    )
+
+    result = extract_html(payload, profile)
+
+    assert "div.content > h2.heading > a.link[data-id][href]" in result.skeleton_paths
+    assert "field:dataset_id:a.link@data-id" in result.skeleton_paths
+    assert result.field_coverage["dataset_id"] == pytest.approx(1.0)
+    assert result.failure is None
+
+
+def test_missing_required_html_field_fails_but_still_hashes_skeleton() -> None:
+    profile = _html_profile(
+        tiers=(_tier(1, "li.card"),),
+        fields=(
+            _html_field("title", "h2.heading a", required=True),
+            _html_field("notes", "p.notes"),
+        ),
+    )
+    payload = (
+        '<ul><li class="card"><div class="content">'
+        '<p class="notes">Still present.</p></div></li></ul>'
+    )
+
+    result = extract_html(payload, profile)
+
+    assert result.item_count == 1
+    assert result.failure == "schema_validation_failed"
+    assert result.field_coverage["title"] == pytest.approx(0.0)
+    assert result.field_coverage["notes"] == pytest.approx(1.0)
+    assert result.skeleton_hash is not None
+    assert result.skeleton_paths
+    assert result.error_message is not None
+    assert "title" in result.error_message
+
+
+def test_missing_optional_html_field_yields_zero_coverage_without_failure() -> None:
+    profile = _html_profile(
+        tiers=(_tier(1, "li.card"),),
+        fields=(
+            _html_field("title", "h2.heading a", required=True),
+            _html_field("notes", "p.notes"),
+        ),
+    )
+
+    result = extract_html(_html_page(_card(notes=None)), profile)
+
+    assert result.item_count == 1
+    assert result.failure is None
+    assert result.error_message is None
+    assert result.field_coverage["title"] == pytest.approx(1.0)
+    assert result.field_coverage["notes"] == pytest.approx(0.0)
+    assert result.skeleton_hash is not None
+
+
+def test_html_attribute_extraction_handles_missing_and_relative_hrefs() -> None:
+    profile = _html_profile(
+        tiers=(_tier(1, "li.card"),),
+        fields=(_html_field("dataset_url", "h2.heading a", attr="href", required=True),),
+    )
+
+    relative = extract_html(_html_page(_card(href="/dataset/relative-one")), profile)
+    missing = extract_html(_html_page(_card(href=None)), profile)
+
+    assert relative.field_coverage["dataset_url"] == pytest.approx(1.0)
+    assert relative.failure is None
+    assert missing.field_coverage["dataset_url"] == pytest.approx(0.0)
+    assert missing.failure == "schema_validation_failed"
+
+
+def test_invalid_utf8_html_returns_parse_error(
+    repo_profiles: dict[str, SourceProfile],
+) -> None:
+    result = extract_html(b"\xff\xfe\xfa", repo_profiles["datagov_datasets"])
+
+    assert result.matched_tier is None
+    assert result.item_count == 0
+    assert result.field_coverage == {}
+    assert result.skeleton_hash is None
+    assert result.skeleton_paths == ()
+    assert result.failure == "parse_error"
+    assert result.error_message is not None
+
+
+def test_empty_html_returns_no_tier_match(
+    repo_profiles: dict[str, SourceProfile],
+) -> None:
+    result = extract_html(b"", repo_profiles["datagov_datasets"])
+
+    assert result.matched_tier is None
+    assert result.item_count == 0
+    assert result.field_coverage == {}
+    assert result.skeleton_hash is None
+    assert result.skeleton_paths == ()
+    assert result.failure == "no_tier_match"
+
+
+def test_html_skeleton_depth_cap_includes_six_and_excludes_seven() -> None:
+    profile = _html_profile(tiers=(_tier(1, "div.root"),), fields=())
+    payload = (
+        '<div class="root">'
+        + "".join(f'<div class="level{level}">' for level in range(1, 8))
+        + "</div>" * 8
+    )
+
+    result = extract_html(payload, profile)
+
+    depth_six_path = " > ".join(f"div.level{level}" for level in range(1, 7))
+    assert depth_six_path in result.skeleton_paths
+    assert not any("level7" in path for path in result.skeleton_paths)
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        {"min_items": 100, "warn_low_items": 100, "max_items": 300},
+        {"min_items": 5, "warn_low_items": 100, "max_items": 300},
+        {"min_items": 1, "warn_low_items": 1, "max_items": 5},
+    ],
+)
+def test_html_extraction_does_not_enforce_cardinality_bounds(
+    repo_profiles: dict[str, SourceProfile],
+    bounds: dict[str, int],
+) -> None:
+    profile = _with(repo_profiles["datagov_datasets"], **bounds)
+
+    result = extract_html(_payload("datagov_datasets_healthy.html"), profile)
+
+    assert result.matched_tier == 1
+    assert result.item_count == 20
+    assert result.failure is None
+    assert result.field_coverage["title"] == pytest.approx(1.0)
+
+
+def test_extract_html_rejects_non_html_profiles(
+    repo_profiles: dict[str, SourceProfile],
+) -> None:
+    with pytest.raises(ValueError):
+        extract_html(b"<html></html>", repo_profiles["fedreg_documents"])

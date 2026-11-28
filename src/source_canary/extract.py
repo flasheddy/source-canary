@@ -1,4 +1,4 @@
-"""Tiered JSON extraction, field coverage, and item-invariant skeleton hashing."""
+"""Tiered JSON and HTML extraction, field coverage, and skeleton hashing."""
 
 from __future__ import annotations
 
@@ -11,17 +11,24 @@ from datetime import date
 from typing import Literal, cast
 from urllib.parse import urlsplit
 
+from selectolax.lexbor import LexborHTMLParser, LexborNode
+
 from source_canary.models import FieldSpec, SourceProfile
 
 MAX_SKELETON_DEPTH = 6
 
 _ISO_DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_VOLATILE_CLASS_PATTERN = re.compile(r"^[0-9]+$")
+_VOLATILE_CLASS_PREFIXES = ("css-", "sc-", "jsx-", "data-v-")
+_HTML_BASE_STRUCTURAL_ATTRIBUTES = frozenset(
+    {"href", "src", "datetime", "content", "itemprop", "role", "type"}
+)
 _MISSING = object()
 
 
 @dataclass(frozen=True, slots=True)
 class ExtractionResult:
-    """Normalized extraction metrics for one JSON payload and source profile."""
+    """Normalized extraction metrics for one payload and source profile."""
 
     matched_tier: int | None
     item_count: int
@@ -130,6 +137,160 @@ def extract_json(payload: bytes | str, profile: SourceProfile) -> ExtractionResu
     )
 
 
+def extract_html(payload: bytes | str, profile: SourceProfile) -> ExtractionResult:
+    """Select an HTML tier, extract field values, and hash the skeleton."""
+    if profile.kind != "html":
+        raise ValueError("extract_html requires a source profile with kind='html'")
+
+    if isinstance(payload, bytes):
+        try:
+            text = payload.decode("utf-8")
+        except UnicodeDecodeError:
+            return _failure_result(
+                failure="parse_error",
+                error_message="invalid HTML: payload is not valid UTF-8",
+            )
+    else:
+        text = payload
+
+    parser = LexborHTMLParser(text)
+    containers: list[LexborNode] = []
+    matched_tier: int | None = None
+    for tier in profile.tiers:
+        selected = parser.css(tier.selector)
+        if selected:
+            containers = selected
+            matched_tier = tier.tier
+            break
+
+    if matched_tier is None:
+        return _failure_result(
+            failure="no_tier_match",
+            error_message="no tier selector matched a non-empty container",
+        )
+
+    item_count = len(containers)
+    allowed_attributes = _allowed_structural_attributes(profile.fields)
+    rows: list[dict[str, object]] = []
+    tokens: set[str] = set()
+
+    for container in containers:
+        row: dict[str, object] = {}
+        tokens.add(f"container:{_html_tag_and_classes(container)}")
+        tokens.update(_html_descendant_paths(container, allowed_attributes))
+        for field in profile.fields:
+            matches = container.css(field.selector)
+            if matches:
+                matched = matches[0]
+                row[field.name] = _html_field_value(matched, field)
+                tokens.add(_html_field_token(field, matched))
+            else:
+                row[field.name] = _MISSING
+        rows.append(row)
+
+    field_coverage = _compute_coverage_from_rows(rows, profile.fields, item_count)
+    failing_required = [
+        f"{field.name}={field_coverage[field.name]:.2f}"
+        for field in profile.fields
+        if item_count > 0 and field.required and field_coverage[field.name] < 1.0
+    ]
+    paths = tuple(sorted(tokens))
+    return ExtractionResult(
+        matched_tier=matched_tier,
+        item_count=item_count,
+        field_coverage=field_coverage,
+        skeleton_hash=hash_skeleton_paths(paths),
+        skeleton_paths=paths,
+        failure="schema_validation_failed" if failing_required else None,
+        error_message=(
+            f"required field coverage below 1.0: {', '.join(failing_required)}"
+            if failing_required
+            else None
+        ),
+    )
+
+
+def _allowed_structural_attributes(fields: Sequence[FieldSpec]) -> frozenset[str]:
+    allowed = set(_HTML_BASE_STRUCTURAL_ATTRIBUTES)
+    for field in fields:
+        if field.attr is not None and field.attr.lower() != "text":
+            allowed.add(field.attr.lower())
+    return frozenset(allowed)
+
+
+def _html_field_attribute(field: FieldSpec) -> str:
+    if field.attr is None or field.attr.lower() == "text":
+        return "text"
+    return field.attr.lower()
+
+
+def _html_field_value(matched: LexborNode, field: FieldSpec) -> object:
+    attribute = _html_field_attribute(field)
+    if attribute == "text":
+        text = matched.text(deep=True, separator=" ", strip=True).strip()
+        return text if text else _MISSING
+
+    value = matched.attributes.get(attribute)
+    if value is None or not value.strip():
+        return _MISSING
+    return value
+
+
+def _html_field_token(field: FieldSpec, matched: LexborNode) -> str:
+    attribute = _html_field_attribute(field)
+    return f"field:{field.name}:{_html_tag_and_classes(matched)}@{attribute}"
+
+
+def _html_descendant_paths(
+    container: LexborNode,
+    allowed_attributes: frozenset[str],
+) -> set[str]:
+    paths: set[str] = set()
+
+    def walk(node: LexborNode, depth: int, segments: tuple[str, ...]) -> None:
+        if depth > MAX_SKELETON_DEPTH:
+            return
+        for child in node.iter():
+            if not child.is_element_node:
+                continue
+            child_segments = (*segments, _html_segment(child, allowed_attributes))
+            paths.add(" > ".join(child_segments))
+            walk(child, depth + 1, child_segments)
+
+    walk(container, 1, ())
+    return paths
+
+
+def _html_segment(node: LexborNode, allowed_attributes: frozenset[str]) -> str:
+    carried_attributes = {attribute.lower() for attribute in node.attributes} & allowed_attributes
+    rendered_attributes = "".join(f"[{attribute}]" for attribute in sorted(carried_attributes))
+    return f"{_html_tag_and_classes(node)}{rendered_attributes}"
+
+
+def _html_tag_and_classes(node: LexborNode) -> str:
+    tag = (node.tag or "").lower()
+    classes = "".join(f".{class_name}" for class_name in _surviving_classes(node))
+    return f"{tag}{classes}"
+
+
+def _surviving_classes(node: LexborNode) -> tuple[str, ...]:
+    class_attribute = node.attributes.get("class")
+    if not class_attribute:
+        return ()
+    classes: set[str] = set()
+    for token in class_attribute.split():
+        class_name = token.lower()
+        if not _is_volatile_class(class_name):
+            classes.add(class_name)
+    return tuple(sorted(classes))
+
+
+def _is_volatile_class(class_name: str) -> bool:
+    return _VOLATILE_CLASS_PATTERN.fullmatch(class_name) is not None or class_name.startswith(
+        _VOLATILE_CLASS_PREFIXES
+    )
+
+
 def _resolve_path(value: object, selector: str) -> object:
     current: object = value
     for part in selector.split("."):
@@ -146,18 +307,25 @@ def _compute_field_coverage(
     items: Sequence[Mapping[str, object]],
     fields: Sequence[FieldSpec],
 ) -> dict[str, float]:
-    if not items:
+    rows = [{field.name: _resolve_path(item, field.selector) for field in fields} for item in items]
+    return _compute_coverage_from_rows(rows, fields, len(items))
+
+
+def _compute_coverage_from_rows(
+    rows: Sequence[Mapping[str, object]],
+    fields: Sequence[FieldSpec],
+    item_count: int,
+) -> dict[str, float]:
+    if item_count == 0:
         return {field.name: 0.0 for field in fields}
 
     coverage: dict[str, float] = {}
     for field in fields:
         pattern = re.compile(field.pattern) if field.pattern is not None else None
         valid_count = sum(
-            1
-            for item in items
-            if _field_value_is_valid(field, _resolve_path(item, field.selector), pattern)
+            1 for row in rows if _field_value_is_valid(field, row[field.name], pattern)
         )
-        coverage[field.name] = valid_count / len(items)
+        coverage[field.name] = valid_count / item_count
     return coverage
 
 
@@ -300,6 +468,7 @@ def _render_tokens(tokens: set[tuple[str, str]]) -> tuple[str, ...]:
 __all__ = [
     "MAX_SKELETON_DEPTH",
     "ExtractionResult",
+    "extract_html",
     "extract_json",
     "hash_skeleton_paths",
     "json_skeleton_paths",
