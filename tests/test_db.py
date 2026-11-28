@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterator, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -14,11 +15,13 @@ from source_canary.db import (
     CanaryStore,
     DatabaseSchemaError,
     DatabaseVersionError,
+    DriftEventInsert,
+    DriftEventRow,
     ProbeRunInsert,
     ProbeRunRow,
     StorageError,
 )
-from source_canary.evaluator import SourceState
+from source_canary.evaluator import DriftType, Severity, SourceState
 from source_canary.models import FieldSpec, SourceProfile, TierSpec
 
 NOW = "2026-01-02T03:04:05Z"
@@ -148,6 +151,52 @@ def _probe_run(
         skeleton_hash=skeleton_hash,
         skeleton_paths=skeleton_paths,
         error_message=error_message,
+    )
+
+
+def _seed_run(
+    store: CanaryStore,
+    *,
+    slug: str = "alpha",
+    checked_at: str = NOW,
+    status: SourceState = "degraded",
+) -> int:
+    store.register_source(slug, _profile(), now=NOW)
+    return store.insert_probe_run(_probe_run(slug=slug, checked_at=checked_at, status=status))
+
+
+def _drift_event(
+    *,
+    run_id: int,
+    slug: str = "alpha",
+    detected_at: str = NOW,
+    severity: Severity = "warning",
+    drift_type: DriftType = "cardinality_warning",
+    previous_status: SourceState | None = "degraded",
+    current_status: SourceState = "degraded",
+    previous_skeleton_hash: str | None = "a" * 64,
+    current_skeleton_hash: str | None = "a" * 64,
+    previous_tier: int | None = 1,
+    current_tier: int | None = 1,
+    added_paths: tuple[str, ...] = (),
+    removed_paths: tuple[str, ...] = (),
+    details: str = "cardinality_warning: item_count=1",
+) -> DriftEventInsert:
+    return DriftEventInsert(
+        run_id=run_id,
+        slug=slug,
+        detected_at=detected_at,
+        severity=severity,
+        drift_type=drift_type,
+        previous_status=previous_status,
+        current_status=current_status,
+        previous_skeleton_hash=previous_skeleton_hash,
+        current_skeleton_hash=current_skeleton_hash,
+        previous_tier=previous_tier,
+        current_tier=current_tier,
+        added_paths=added_paths,
+        removed_paths=removed_paths,
+        details=details,
     )
 
 
@@ -799,3 +848,428 @@ def test_close_is_idempotent_and_blocks_further_use(tmp_path: Path) -> None:
         store.get_source("alpha")
     with pytest.raises(StorageError), store.transaction():
         pass
+
+
+def test_first_drift_event_inserts_and_returns_positive_event_id(store: CanaryStore) -> None:
+    run_id = _seed_run(store)
+
+    event_id = store.insert_drift_event(_drift_event(run_id=run_id))
+
+    assert event_id is not None
+    assert event_id > 0
+
+
+def test_latest_drift_event_returns_highest_event_id_for_slug(store: CanaryStore) -> None:
+    first_run = _seed_run(store, checked_at=NOW)
+    second_run = _seed_run(store, checked_at=LATER)
+    beta_run = _seed_run(store, slug="beta", checked_at=NOW, status="broken")
+    first_id = store.insert_drift_event(
+        _drift_event(run_id=first_run, detected_at=NOW, drift_type="config_changed")
+    )
+    second_id = store.insert_drift_event(
+        _drift_event(run_id=second_run, detected_at=LATER, drift_type="config_changed")
+    )
+    beta_id = store.insert_drift_event(
+        _drift_event(
+            run_id=beta_run,
+            slug="beta",
+            detected_at=NOW,
+            drift_type="schema_validation_failed",
+            severity="critical",
+            current_status="broken",
+            details="schema_validation_failed: item_count=0",
+        )
+    )
+
+    assert first_id is not None
+    assert second_id is not None
+    assert beta_id is not None
+    latest = store.latest_drift_event("alpha")
+    assert latest is not None
+    assert latest.event_id == second_id
+    beta_latest = store.latest_drift_event("beta")
+    assert beta_latest is not None
+    assert beta_latest.event_id == beta_id
+    assert store.latest_drift_event("missing") is None
+
+
+def test_list_drift_events_for_date_filters_detected_at_and_orders(store: CanaryStore) -> None:
+    first_run = _seed_run(store, checked_at="2026-01-03T00:00:00Z")
+    second_run = _seed_run(store, checked_at="2026-01-02T00:00:00Z")
+    third_run = _seed_run(store, checked_at="2026-01-02T00:00:00Z")
+    first_id = store.insert_drift_event(
+        _drift_event(
+            run_id=first_run,
+            detected_at="2026-01-02T23:59:59Z",
+            drift_type="config_changed",
+        )
+    )
+    second_id = store.insert_drift_event(
+        _drift_event(
+            run_id=second_run,
+            detected_at="2026-01-02T00:00:00Z",
+            drift_type="config_changed",
+        )
+    )
+    third_id = store.insert_drift_event(
+        _drift_event(
+            run_id=third_run,
+            detected_at="2026-01-03T00:00:00Z",
+            drift_type="config_changed",
+        )
+    )
+
+    assert first_id is not None
+    assert second_id is not None
+    assert third_id is not None
+    events = store.list_drift_events_for_date("2026-01-02")
+    assert [event.event_id for event in events] == [first_id, second_id]
+    assert [event.event_id for event in store.list_drift_events_for_date("2026-01-03")] == [
+        third_id
+    ]
+    assert store.list_drift_events_for_date("2026-01-04") == ()
+
+
+def test_duplicate_signature_with_same_prior_status_is_suppressed(store: CanaryStore) -> None:
+    first_run = _seed_run(store, checked_at=NOW)
+    second_run = _seed_run(store, checked_at=LATER)
+    first_id = store.insert_drift_event(_drift_event(run_id=first_run, detected_at=NOW))
+    assert first_id is not None
+
+    suppressed = store.insert_drift_event(_drift_event(run_id=second_run, detected_at=LATER))
+
+    assert suppressed is None
+    events = store.list_drift_events_for_date("2026-01-02")
+    assert [event.event_id for event in events] == [first_id]
+
+
+def test_different_prior_status_inserts_even_when_latest_signature_matches(
+    store: CanaryStore,
+) -> None:
+    first_run = _seed_run(store, checked_at=NOW, status="degraded")
+    _seed_run(store, checked_at=LATER, status="healthy")
+    current_run = _seed_run(store, checked_at=LATEST, status="degraded")
+    first_id = store.insert_drift_event(
+        _drift_event(run_id=first_run, detected_at=NOW, previous_status=None)
+    )
+    assert first_id is not None
+
+    second_id = store.insert_drift_event(
+        _drift_event(run_id=current_run, detected_at=LATEST, previous_status="degraded")
+    )
+
+    assert second_id is not None
+    assert second_id != first_id
+
+
+def test_different_details_inserts(store: CanaryStore) -> None:
+    first_run = _seed_run(store, checked_at=NOW)
+    second_run = _seed_run(store, checked_at=LATER)
+    first_id = store.insert_drift_event(
+        _drift_event(run_id=first_run, detected_at=NOW, details="first details")
+    )
+    assert first_id is not None
+
+    second_id = store.insert_drift_event(
+        _drift_event(run_id=second_run, detected_at=LATER, details="second details")
+    )
+
+    assert second_id is not None
+    assert second_id != first_id
+
+
+def test_different_current_tier_inserts(store: CanaryStore) -> None:
+    first_run = _seed_run(store, checked_at=NOW)
+    second_run = _seed_run(store, checked_at=LATER)
+    first_id = store.insert_drift_event(
+        _drift_event(run_id=first_run, detected_at=NOW, current_tier=2)
+    )
+    assert first_id is not None
+
+    second_id = store.insert_drift_event(
+        _drift_event(run_id=second_run, detected_at=LATER, current_tier=3)
+    )
+
+    assert second_id is not None
+    assert second_id != first_id
+
+
+def test_different_current_skeleton_hash_inserts(store: CanaryStore) -> None:
+    first_run = _seed_run(store, checked_at=NOW)
+    second_run = _seed_run(store, checked_at=LATER)
+    first_id = store.insert_drift_event(
+        _drift_event(run_id=first_run, detected_at=NOW, current_skeleton_hash="b" * 64)
+    )
+    assert first_id is not None
+
+    second_id = store.insert_drift_event(
+        _drift_event(run_id=second_run, detected_at=LATER, current_skeleton_hash="c" * 64)
+    )
+
+    assert second_id is not None
+    assert second_id != first_id
+
+
+@pytest.mark.parametrize(
+    ("first_added", "first_removed", "second_added", "second_removed"),
+    [
+        (("a",), (), ("b",), ()),
+        ((), ("a",), (), ("b",)),
+    ],
+)
+def test_different_paths_insert(
+    store: CanaryStore,
+    first_added: tuple[str, ...],
+    first_removed: tuple[str, ...],
+    second_added: tuple[str, ...],
+    second_removed: tuple[str, ...],
+) -> None:
+    first_run = _seed_run(store, checked_at=NOW)
+    second_run = _seed_run(store, checked_at=LATER)
+    first_id = store.insert_drift_event(
+        _drift_event(
+            run_id=first_run,
+            detected_at=NOW,
+            added_paths=first_added,
+            removed_paths=first_removed,
+        )
+    )
+    assert first_id is not None
+
+    second_id = store.insert_drift_event(
+        _drift_event(
+            run_id=second_run,
+            detected_at=LATER,
+            added_paths=second_added,
+            removed_paths=second_removed,
+        )
+    )
+
+    assert second_id is not None
+    assert second_id != first_id
+
+
+def test_path_order_is_canonical_for_storage_and_dedupe(store: CanaryStore) -> None:
+    first_run = _seed_run(store, checked_at=NOW)
+    second_run = _seed_run(store, checked_at=LATER)
+    first_id = store.insert_drift_event(
+        _drift_event(
+            run_id=first_run,
+            detected_at=NOW,
+            added_paths=("b", "a", "a"),
+            removed_paths=("d", "c"),
+        )
+    )
+    assert first_id is not None
+
+    stored = store.latest_drift_event("alpha")
+    assert stored is not None
+    assert stored.added_paths == ("a", "b")
+    assert stored.removed_paths == ("c", "d")
+    raw = store.connection.execute(
+        "SELECT added_paths_json, removed_paths_json FROM drift_events WHERE event_id = ?",
+        (first_id,),
+    ).fetchone()
+    assert raw is not None
+    assert raw["added_paths_json"] == '["a","b"]'
+    assert raw["removed_paths_json"] == '["c","d"]'
+
+    suppressed = store.insert_drift_event(
+        _drift_event(
+            run_id=second_run,
+            detected_at=LATER,
+            added_paths=("a", "b"),
+            removed_paths=("c", "d"),
+        )
+    )
+
+    assert suppressed is None
+
+
+def test_latest_event_of_different_drift_type_does_not_suppress(store: CanaryStore) -> None:
+    first_run = _seed_run(store, checked_at=NOW)
+    second_run = _seed_run(store, checked_at=LATER)
+    first_id = store.insert_drift_event(
+        _drift_event(run_id=first_run, detected_at=NOW, drift_type="cardinality_warning")
+    )
+    assert first_id is not None
+
+    second_id = store.insert_drift_event(
+        _drift_event(run_id=second_run, detected_at=LATER, drift_type="tier_fallback")
+    )
+
+    assert second_id is not None
+    assert second_id != first_id
+
+
+def test_skeleton_changed_always_inserts_identical_signature(store: CanaryStore) -> None:
+    first_run = _seed_run(store, checked_at=NOW, status="changed")
+    second_run = _seed_run(store, checked_at=LATER, status="changed")
+    event = _drift_event(
+        run_id=first_run,
+        detected_at=NOW,
+        drift_type="skeleton_changed",
+        severity="info",
+        current_status="changed",
+        previous_skeleton_hash="a" * 64,
+        current_skeleton_hash="b" * 64,
+        added_paths=("title:str",),
+        details="skeleton_changed: added_paths=1 removed_paths=0",
+    )
+    first_id = store.insert_drift_event(event)
+    second_id = store.insert_drift_event(replace(event, run_id=second_run, detected_at=LATER))
+
+    assert first_id is not None
+    assert second_id is not None
+    assert second_id != first_id
+    assert len(store.list_drift_events_for_date("2026-01-02")) == 2
+
+
+def test_config_changed_always_inserts_identical_signature(store: CanaryStore) -> None:
+    first_run = _seed_run(store, checked_at=NOW, status="healthy")
+    second_run = _seed_run(store, checked_at=LATER, status="healthy")
+    event = _drift_event(
+        run_id=first_run,
+        detected_at=NOW,
+        drift_type="config_changed",
+        severity="info",
+        current_status="healthy",
+        details="config_changed: source contract changed; baseline invalidated",
+    )
+    first_id = store.insert_drift_event(event)
+    second_id = store.insert_drift_event(replace(event, run_id=second_run, detected_at=LATER))
+
+    assert first_id is not None
+    assert second_id is not None
+    assert second_id != first_id
+    assert len(store.list_drift_events_for_date("2026-01-02")) == 2
+
+
+def test_transport_unavailable_deduplicates_under_normal_rule(store: CanaryStore) -> None:
+    first_run = _seed_run(store, checked_at=NOW, status="unavailable")
+    second_run = _seed_run(store, checked_at=LATER, status="unavailable")
+    event = _drift_event(
+        run_id=first_run,
+        detected_at=NOW,
+        drift_type="transport_unavailable",
+        severity="critical",
+        current_status="unavailable",
+        previous_status="healthy",
+        current_skeleton_hash=None,
+        current_tier=None,
+        details="transport_unavailable: connection reset",
+    )
+    first_id = store.insert_drift_event(event)
+    assert first_id is not None
+
+    suppressed = store.insert_drift_event(replace(event, run_id=second_run, detected_at=LATER))
+
+    assert suppressed is None
+    assert len(store.list_drift_events_for_date("2026-01-02")) == 1
+
+
+def test_current_status_mismatch_with_referenced_run_raises(store: CanaryStore) -> None:
+    run_id = _seed_run(store, status="healthy")
+
+    with pytest.raises(StorageError):
+        store.insert_drift_event(_drift_event(run_id=run_id, current_status="degraded"))
+
+    assert store.latest_drift_event("alpha") is None
+
+
+def test_run_belonging_to_another_slug_raises(store: CanaryStore) -> None:
+    _seed_run(store, slug="alpha")
+    beta_run = _seed_run(store, slug="beta")
+
+    with pytest.raises(StorageError):
+        store.insert_drift_event(_drift_event(run_id=beta_run, slug="alpha"))
+
+    assert store.latest_drift_event("alpha") is None
+    assert store.latest_drift_event("beta") is None
+
+
+def test_missing_referenced_run_raises(store: CanaryStore) -> None:
+    with pytest.raises(StorageError):
+        store.insert_drift_event(_drift_event(run_id=9999))
+
+
+def test_drift_event_round_trip_includes_parsed_paths(store: CanaryStore) -> None:
+    run_id = _seed_run(store, status="broken")
+
+    event_id = store.insert_drift_event(
+        DriftEventInsert(
+            run_id=run_id,
+            slug="alpha",
+            detected_at=NOW,
+            severity="critical",
+            drift_type="schema_validation_failed",
+            previous_status="healthy",
+            current_status="broken",
+            previous_skeleton_hash="a" * 64,
+            current_skeleton_hash="b" * 64,
+            previous_tier=1,
+            current_tier=2,
+            added_paths=("zeta:str", "alpha:str"),
+            removed_paths=("omega:str", "beta:str"),
+            details="schema_validation_failed: item_count=0",
+        )
+    )
+
+    assert event_id is not None
+    assert store.latest_drift_event("alpha") == DriftEventRow(
+        event_id=event_id,
+        run_id=run_id,
+        slug="alpha",
+        detected_at=NOW,
+        severity="critical",
+        drift_type="schema_validation_failed",
+        previous_status="healthy",
+        current_status="broken",
+        previous_skeleton_hash="a" * 64,
+        current_skeleton_hash="b" * 64,
+        previous_tier=1,
+        current_tier=2,
+        added_paths=("alpha:str", "zeta:str"),
+        removed_paths=("beta:str", "omega:str"),
+        details="schema_validation_failed: item_count=0",
+    )
+
+
+@pytest.mark.parametrize("column", ["added_paths_json", "removed_paths_json"])
+def test_corrupt_stored_event_path_json_raises(store: CanaryStore, column: str) -> None:
+    run_id = _seed_run(store, checked_at=NOW)
+    next_run_id = _seed_run(store, checked_at=LATER)
+    event_id = store.insert_drift_event(_drift_event(run_id=run_id))
+    assert event_id is not None
+    store.connection.execute(
+        f"UPDATE drift_events SET {column} = ? WHERE event_id = ?",
+        ("not-json", event_id),
+    )
+
+    with pytest.raises(StorageError):
+        store.latest_drift_event("alpha")
+    with pytest.raises(StorageError):
+        store.list_drift_events_for_date("2026-01-02")
+    with pytest.raises(StorageError):
+        store.insert_drift_event(_drift_event(run_id=next_run_id, detected_at=LATER))
+    count = store.connection.execute("SELECT COUNT(*) FROM drift_events").fetchone()[0]
+    assert count == 1
+
+
+def test_drift_event_insert_joins_outer_transaction_and_rolls_back(store: CanaryStore) -> None:
+    run_id = _seed_run(store, status="healthy")
+    event = _drift_event(
+        run_id=run_id,
+        drift_type="config_changed",
+        severity="info",
+        previous_status=None,
+        current_status="healthy",
+        details="config_changed: source contract changed; baseline invalidated",
+    )
+
+    with pytest.raises(RuntimeError, match="boom"), store.transaction():
+        assert store.insert_drift_event(event) is not None
+        raise RuntimeError("boom")
+
+    assert store.list_drift_events_for_date("2026-01-02") == ()
+    assert store.latest_drift_event("alpha") is None

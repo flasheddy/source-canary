@@ -1,4 +1,4 @@
-"""SQLite persistence for source registration, probe runs, and schema versioning."""
+"""SQLite persistence for sources, probe runs, drift events, and schema versioning."""
 
 from __future__ import annotations
 
@@ -6,12 +6,12 @@ import json
 import sqlite3
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import TracebackType
 from typing import Literal, Self, cast
 
-from source_canary.evaluator import SourceState
+from source_canary.evaluator import DriftType, Severity, SourceState
 from source_canary.models import SourceProfile
 
 SCHEMA_VERSION = 1
@@ -122,8 +122,27 @@ _PROBE_RUN_COLUMNS = (
     "error_message",
 )
 
+_DRIFT_EVENT_COLUMNS = (
+    "event_id",
+    "run_id",
+    "slug",
+    "detected_at",
+    "severity",
+    "drift_type",
+    "previous_status",
+    "current_status",
+    "previous_skeleton_hash",
+    "current_skeleton_hash",
+    "previous_tier",
+    "current_tier",
+    "added_paths_json",
+    "removed_paths_json",
+    "details",
+)
+
 _SELECT_SOURCE = "SELECT " + ", ".join(_SOURCE_COLUMNS) + " FROM sources"
 _SELECT_PROBE_RUN = "SELECT " + ", ".join(_PROBE_RUN_COLUMNS) + " FROM probe_runs"
+_SELECT_DRIFT_EVENT = "SELECT " + ", ".join(_DRIFT_EVENT_COLUMNS) + " FROM drift_events"
 
 
 class StorageError(RuntimeError):
@@ -206,6 +225,47 @@ class ProbeRunRow:
     skeleton_hash: str | None
     skeleton_paths: tuple[str, ...]
     error_message: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class DriftEventInsert:
+    """The caller-supplied columns of a new ``drift_events`` row."""
+
+    run_id: int
+    slug: str
+    detected_at: str
+    severity: Severity
+    drift_type: DriftType
+    previous_status: SourceState | None
+    current_status: SourceState
+    previous_skeleton_hash: str | None
+    current_skeleton_hash: str | None
+    previous_tier: int | None
+    current_tier: int | None
+    added_paths: tuple[str, ...] = ()
+    removed_paths: tuple[str, ...] = ()
+    details: str = field(kw_only=True)
+
+
+@dataclass(frozen=True, slots=True)
+class DriftEventRow:
+    """A fully materialized ``drift_events`` row with parsed JSON columns."""
+
+    event_id: int
+    run_id: int
+    slug: str
+    detected_at: str
+    severity: Severity
+    drift_type: DriftType
+    previous_status: SourceState | None
+    current_status: SourceState
+    previous_skeleton_hash: str | None
+    current_skeleton_hash: str | None
+    previous_tier: int | None
+    current_tier: int | None
+    added_paths: tuple[str, ...]
+    removed_paths: tuple[str, ...]
+    details: str
 
 
 class CanaryStore:
@@ -503,6 +563,107 @@ class CanaryStore:
         return tuple(_probe_run_from_row(row) for row in rows)
 
     # ------------------------------------------------------------------
+    # Drift-event persistence
+    # ------------------------------------------------------------------
+
+    def insert_drift_event(self, event: DriftEventInsert) -> int | None:
+        """Insert one drift event after validation and deduplication."""
+        connection = self._require_connection()
+        added_paths = _canonical_drift_paths(event.added_paths)
+        removed_paths = _canonical_drift_paths(event.removed_paths)
+        added_paths_json = _serialize_drift_paths(added_paths)
+        removed_paths_json = _serialize_drift_paths(removed_paths)
+        with self.transaction():
+            run_row = connection.execute(
+                "SELECT slug, status FROM probe_runs WHERE run_id = ?", (event.run_id,)
+            ).fetchone()
+            if run_row is None:
+                raise StorageError(f"probe run {event.run_id} does not exist")
+            if str(run_row["slug"]) != event.slug:
+                raise StorageError(
+                    f"probe run {event.run_id} belongs to source "
+                    f"{run_row['slug']!r}, not {event.slug!r}"
+                )
+            if str(run_row["status"]) != event.current_status:
+                raise StorageError(
+                    f"probe run {event.run_id} has status {run_row['status']!r}, "
+                    f"not {event.current_status!r}"
+                )
+
+            if event.drift_type not in ("skeleton_changed", "config_changed"):
+                prior_row = connection.execute(
+                    """
+                    SELECT status FROM probe_runs
+                    WHERE slug = ? AND run_id < ?
+                    ORDER BY run_id DESC LIMIT 1
+                    """,
+                    (event.slug, event.run_id),
+                ).fetchone()
+                if prior_row is not None and str(prior_row["status"]) == event.current_status:
+                    latest_row = connection.execute(
+                        f"{_SELECT_DRIFT_EVENT} WHERE slug = ? ORDER BY event_id DESC LIMIT 1",
+                        (event.slug,),
+                    ).fetchone()
+                    if latest_row is not None:
+                        latest = _drift_event_from_row(latest_row)
+                        if _drift_signature_matches(
+                            latest,
+                            event,
+                            added_paths=added_paths,
+                            removed_paths=removed_paths,
+                        ):
+                            return None
+
+            cursor = connection.execute(
+                """
+                INSERT INTO drift_events (
+                    run_id, slug, detected_at, severity, drift_type, previous_status,
+                    current_status, previous_skeleton_hash, current_skeleton_hash,
+                    previous_tier, current_tier, added_paths_json, removed_paths_json,
+                    details
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event.run_id,
+                    event.slug,
+                    event.detected_at,
+                    event.severity,
+                    event.drift_type,
+                    event.previous_status,
+                    event.current_status,
+                    event.previous_skeleton_hash,
+                    event.current_skeleton_hash,
+                    event.previous_tier,
+                    event.current_tier,
+                    added_paths_json,
+                    removed_paths_json,
+                    event.details,
+                ),
+            )
+            event_id = cursor.lastrowid
+            if event_id is None:
+                raise StorageError("SQLite did not return an event_id for the inserted drift event")
+            return int(event_id)
+
+    def latest_drift_event(self, slug: str) -> DriftEventRow | None:
+        """Return the highest ``event_id`` for ``slug``, or ``None``."""
+        connection = self._require_connection()
+        row = connection.execute(
+            f"{_SELECT_DRIFT_EVENT} WHERE slug = ? ORDER BY event_id DESC LIMIT 1",
+            (slug,),
+        ).fetchone()
+        return None if row is None else _drift_event_from_row(row)
+
+    def list_drift_events_for_date(self, date: str) -> tuple[DriftEventRow, ...]:
+        """Return every drift event whose ``detected_at`` starts with ``date``."""
+        connection = self._require_connection()
+        rows = connection.execute(
+            f"{_SELECT_DRIFT_EVENT} WHERE substr(detected_at, 1, 10) = ? ORDER BY event_id",
+            (date,),
+        ).fetchall()
+        return tuple(_drift_event_from_row(row) for row in rows)
+
+    # ------------------------------------------------------------------
     # Source state updates
     # ------------------------------------------------------------------
 
@@ -589,6 +750,44 @@ def _probe_run_from_row(row: sqlite3.Row) -> ProbeRunRow:
     )
 
 
+def _drift_event_from_row(row: sqlite3.Row) -> DriftEventRow:
+    return DriftEventRow(
+        event_id=int(row["event_id"]),
+        run_id=int(row["run_id"]),
+        slug=str(row["slug"]),
+        detected_at=str(row["detected_at"]),
+        severity=cast("Severity", row["severity"]),
+        drift_type=cast("DriftType", row["drift_type"]),
+        previous_status=cast("SourceState | None", row["previous_status"]),
+        current_status=cast("SourceState", row["current_status"]),
+        previous_skeleton_hash=cast("str | None", row["previous_skeleton_hash"]),
+        current_skeleton_hash=cast("str | None", row["current_skeleton_hash"]),
+        previous_tier=cast("int | None", row["previous_tier"]),
+        current_tier=cast("int | None", row["current_tier"]),
+        added_paths=_parse_drift_paths(row["added_paths_json"], "added_paths_json"),
+        removed_paths=_parse_drift_paths(row["removed_paths_json"], "removed_paths_json"),
+        details=str(row["details"]),
+    )
+
+
+def _drift_signature_matches(
+    latest: DriftEventRow,
+    event: DriftEventInsert,
+    *,
+    added_paths: tuple[str, ...],
+    removed_paths: tuple[str, ...],
+) -> bool:
+    return (
+        latest.drift_type == event.drift_type
+        and latest.current_status == event.current_status
+        and latest.current_tier == event.current_tier
+        and latest.current_skeleton_hash == event.current_skeleton_hash
+        and _canonical_drift_paths(latest.added_paths) == added_paths
+        and _canonical_drift_paths(latest.removed_paths) == removed_paths
+        and latest.details == event.details
+    )
+
+
 def _serialize_field_coverage(coverage: Mapping[str, object]) -> str:
     normalized: dict[str, float] = {}
     for name, value in coverage.items():
@@ -642,11 +841,41 @@ def _parse_skeleton_paths(raw: object) -> tuple[str, ...]:
     return tuple(cast("list[str]", items))
 
 
+def _canonical_drift_paths(paths: tuple[object, ...]) -> tuple[str, ...]:
+    normalized: set[str] = set()
+    for path in paths:
+        if not isinstance(path, str):
+            raise ValueError("drift event paths must all be strings")
+        normalized.add(path)
+    return tuple(sorted(normalized))
+
+
+def _serialize_drift_paths(paths: tuple[str, ...]) -> str:
+    return json.dumps(list(paths), separators=(",", ":"))
+
+
+def _parse_drift_paths(raw: object, column: str) -> tuple[str, ...]:
+    if not isinstance(raw, str):
+        raise StorageError(f"stored {column} is not text")
+    try:
+        parsed: object = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise StorageError(f"corrupt {column}: {exc}") from exc
+    if not isinstance(parsed, list):
+        raise StorageError(f"corrupt {column}: expected a JSON array of strings")
+    items = cast("list[object]", parsed)
+    if any(not isinstance(path, str) for path in items):
+        raise StorageError(f"corrupt {column}: expected a JSON array of strings")
+    return tuple(cast("list[str]", items))
+
+
 __all__ = [
     "SCHEMA_VERSION",
     "CanaryStore",
     "DatabaseSchemaError",
     "DatabaseVersionError",
+    "DriftEventInsert",
+    "DriftEventRow",
     "ProbeRunInsert",
     "ProbeRunRow",
     "SourceRegistration",
