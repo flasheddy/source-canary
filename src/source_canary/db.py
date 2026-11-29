@@ -562,6 +562,14 @@ class CanaryStore:
         ).fetchall()
         return tuple(_probe_run_from_row(row) for row in rows)
 
+    def latest_checked_at(self) -> str | None:
+        """Return the ``checked_at`` of the highest ``run_id``, or ``None``."""
+        connection = self._require_connection()
+        row = connection.execute(
+            "SELECT checked_at FROM probe_runs ORDER BY run_id DESC LIMIT 1"
+        ).fetchone()
+        return None if row is None else str(row["checked_at"])
+
     # ------------------------------------------------------------------
     # Drift-event persistence
     # ------------------------------------------------------------------
@@ -661,6 +669,12 @@ class CanaryStore:
             f"{_SELECT_DRIFT_EVENT} WHERE substr(detected_at, 1, 10) = ? ORDER BY event_id",
             (date,),
         ).fetchall()
+        return tuple(_drift_event_from_row(row) for row in rows)
+
+    def list_drift_events(self) -> tuple[DriftEventRow, ...]:
+        """Return every drift event ordered by ``event_id`` ascending."""
+        connection = self._require_connection()
+        rows = connection.execute(f"{_SELECT_DRIFT_EVENT} ORDER BY event_id ASC").fetchall()
         return tuple(_drift_event_from_row(row) for row in rows)
 
     # ------------------------------------------------------------------
