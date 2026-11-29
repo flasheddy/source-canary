@@ -1545,7 +1545,9 @@ def test_deeply_nested_json_is_broken_with_a_persisted_run(
     config: CanaryConfig,
     store: CanaryStore,
 ) -> None:
-    payload = (b"[" * 10_000) + b"0" + (b"]" * 10_000)
+    # Deep enough to exceed the JSON parser's nesting guard on every supported
+    # interpreter: 3.14 raised its C-stack limit well beyond 10_000 levels.
+    payload = (b"[" * 1_000_000) + b"0" + (b"]" * 1_000_000)
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
