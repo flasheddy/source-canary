@@ -1,4 +1,4 @@
-"""Domain-neutral standalone Python package harness."""
+"""Extraction contract observability CLI for public HTML and JSON sources."""
 
 from __future__ import annotations
 

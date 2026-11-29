@@ -1,7 +1,7 @@
 # Specification: `source-canary` v1 — Extraction Contract Observability CLI
 
 - **Status:** Final (Gate 1 — Approved; Amendment 1)
-- **Version:** `1.0.0`
+- **Version:** `0.1.0`
 - **Package:** `source-canary` (`python -m source_canary` / `source-canary`)
 - **Target Runtime:** Python `>=3.12`
 
