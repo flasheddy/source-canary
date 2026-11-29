@@ -23,3 +23,11 @@ secrets:
 # Run offline test suite
 test *args:
     uv run pytest {{ args }}
+
+# Live bounded 3-source smoke check; network required; never part of check
+preview:
+    uv run source-canary check --db canary-preview.db --out-dir out/preview
+
+# Run the CLI with arbitrary arguments
+run *args:
+    uv run source-canary {{ args }}
