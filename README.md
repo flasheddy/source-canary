@@ -1,5 +1,7 @@
 # source-canary
 
+[![Verify](https://github.com/flasheddy/source-canary/actions/workflows/ci.yml/badge.svg)](https://github.com/flasheddy/source-canary/actions/workflows/ci.yml)
+
 `source-canary` is a standalone extraction contract observability CLI for public HTML and JSON sources. It probes declared endpoints against versioned contracts in `sources.toml`, classifies each source into one of five deterministic health states, records probe history and structural drift in SQLite, and emits pre-flight JSON plus daily Markdown reports so operators can detect upstream changes before downstream pipelines break.
 
 ```mermaid
@@ -24,9 +26,11 @@ flowchart TD
 
 ### Install and configure
 
-From a fresh checkout, install the pinned public dependencies and create the local environment file:
+From a fresh clone, install the pinned public dependencies and create the local environment file:
 
 ```bash
+git clone https://github.com/flasheddy/source-canary.git
+cd source-canary
 uv sync --frozen
 cp .env.example .env
 ```
@@ -282,3 +286,7 @@ docker run --rm source-canary:latest --help
 ```
 
 The image does not include `sources.toml`, a `.env` file, or credentials. Mount a configuration and provide `SEC_USER_AGENT` in the environment before running a live `check`.
+
+## License
+
+Released under the [MIT License](LICENSE).
