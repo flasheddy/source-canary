@@ -1,6 +1,6 @@
 # Data Dictionary
 
-This document defines the persistence schema and generated artifact contracts for `source-canary` 1.0. SQLite type names are storage classes, timestamps are UTC ISO-8601 strings in `YYYY-MM-DDTHH:MM:SSZ` form, and dates are `YYYY-MM-DD`. All examples are synthetic.
+This document defines the persistence schema and generated artifact contracts for `source-canary` 0.1.0. SQLite type names are storage classes, timestamps are UTC ISO-8601 strings in `YYYY-MM-DDTHH:MM:SSZ` form, and dates are `YYYY-MM-DD`. All examples are synthetic.
 
 ## 1. `canary.db`
 
@@ -85,7 +85,7 @@ Deduplicated structural changes, contract failures, configuration resets, and av
 | 14 | `removed_paths_json` | `TEXT` | No | `'[]'` | Sorted, unique JSON array of paths removed relative to the baseline |
 | 15 | `details` | `TEXT` | No | None | Human-readable event summary |
 
-For `drift_type NOT IN ('skeleton_changed', 'config_changed')`, an event is suppressed when the immediately prior run for the same source has the same status and the latest stored event has the same `(drift_type, current_status, current_tier, current_skeleton_hash, added_paths, removed_paths, details)` signature. The two one-shot types always insert.
+For `drift_type NOT IN ('skeleton_changed', 'config_changed')`, an event is suppressed when the immediately prior run for the same source has the same status and the latest stored event has the same `(drift_type, current_status, current_tier, current_skeleton_hash, added_paths, removed_paths, details)` signature. `item_count` values inside `details` are canonicalized before comparison for `tier_fallback`, `optional_field_drop`, and `schema_validation_failed`, so item-count fluctuations do not duplicate an otherwise unchanged event. `cardinality_warning` and `cardinality_out_of_bounds` keep exact details because their count is the drift signal. The two one-shot types always insert.
 
 ### 1.5 Foreign-key actions
 
@@ -335,7 +335,7 @@ Events are ordered by `event_id` ascending. The artifact builder removes duplica
       "previous_tier": 1,
       "current_tier": 1,
       "added_paths": [
-        "results[].badge:str"
+        "badge:str"
       ],
       "removed_paths": [],
       "details": "skeleton_changed: added_paths=1 removed_paths=0"

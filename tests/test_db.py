@@ -667,13 +667,19 @@ def test_changed_config_hash_clears_baseline_but_preserves_last_status(
     assert registration.source.updated_at == LATER
 
 
-def test_get_source_and_list_sources_are_slug_ordered(store: CanaryStore) -> None:
+def test_get_source_returns_registered_rows(store: CanaryStore) -> None:
     store.register_source("beta", _profile(name="Beta"), now=NOW)
     store.register_source("alpha", _profile(name="Alpha"), now=NOW)
 
     assert store.get_source("missing") is None
-    assert [source.slug for source in store.list_sources()] == ["alpha", "beta"]
-    assert [source.name for source in store.list_sources()] == ["Alpha", "Beta"]
+    alpha = store.get_source("alpha")
+    beta = store.get_source("beta")
+    assert alpha is not None
+    assert beta is not None
+    assert alpha.slug == "alpha"
+    assert alpha.name == "Alpha"
+    assert beta.slug == "beta"
+    assert beta.name == "Beta"
 
 
 def test_probe_run_round_trip_serializes_json_and_returns_latest(store: CanaryStore) -> None:
@@ -859,7 +865,7 @@ def test_first_drift_event_inserts_and_returns_positive_event_id(store: CanarySt
     assert event_id > 0
 
 
-def test_latest_drift_event_returns_highest_event_id_for_slug(store: CanaryStore) -> None:
+def test_list_drift_events_returns_all_events_in_event_id_order(store: CanaryStore) -> None:
     first_run = _seed_run(store, checked_at=NOW)
     second_run = _seed_run(store, checked_at=LATER)
     beta_run = _seed_run(store, slug="beta", checked_at=NOW, status="broken")
@@ -884,13 +890,9 @@ def test_latest_drift_event_returns_highest_event_id_for_slug(store: CanaryStore
     assert first_id is not None
     assert second_id is not None
     assert beta_id is not None
-    latest = store.latest_drift_event("alpha")
-    assert latest is not None
-    assert latest.event_id == second_id
-    beta_latest = store.latest_drift_event("beta")
-    assert beta_latest is not None
-    assert beta_latest.event_id == beta_id
-    assert store.latest_drift_event("missing") is None
+    events = store.list_drift_events()
+    assert [event.event_id for event in events] == [first_id, second_id, beta_id]
+    assert [event.slug for event in events] == ["alpha", "alpha", "beta"]
 
 
 def test_list_drift_events_for_date_filters_detected_at_and_orders(store: CanaryStore) -> None:
@@ -1062,7 +1064,7 @@ def test_path_order_is_canonical_for_storage_and_dedupe(store: CanaryStore) -> N
     )
     assert first_id is not None
 
-    stored = store.latest_drift_event("alpha")
+    stored = store.list_drift_events_for_date("2026-01-02")[-1]
     assert stored is not None
     assert stored.added_paths == ("a", "b")
     assert stored.removed_paths == ("c", "d")
@@ -1174,7 +1176,7 @@ def test_current_status_mismatch_with_referenced_run_raises(store: CanaryStore) 
     with pytest.raises(StorageError):
         store.insert_drift_event(_drift_event(run_id=run_id, current_status="degraded"))
 
-    assert store.latest_drift_event("alpha") is None
+    assert store.list_drift_events() == ()
 
 
 def test_run_belonging_to_another_slug_raises(store: CanaryStore) -> None:
@@ -1184,8 +1186,8 @@ def test_run_belonging_to_another_slug_raises(store: CanaryStore) -> None:
     with pytest.raises(StorageError):
         store.insert_drift_event(_drift_event(run_id=beta_run, slug="alpha"))
 
-    assert store.latest_drift_event("alpha") is None
-    assert store.latest_drift_event("beta") is None
+    assert store.list_drift_events() == ()
+    assert store.list_drift_events() == ()
 
 
 def test_missing_referenced_run_raises(store: CanaryStore) -> None:
@@ -1216,7 +1218,7 @@ def test_drift_event_round_trip_includes_parsed_paths(store: CanaryStore) -> Non
     )
 
     assert event_id is not None
-    assert store.latest_drift_event("alpha") == DriftEventRow(
+    assert store.list_drift_events_for_date("2026-01-02")[-1] == DriftEventRow(
         event_id=event_id,
         run_id=run_id,
         slug="alpha",
@@ -1247,7 +1249,7 @@ def test_corrupt_stored_event_path_json_raises(store: CanaryStore, column: str) 
     )
 
     with pytest.raises(StorageError):
-        store.latest_drift_event("alpha")
+        store.list_drift_events_for_date("2026-01-02")
     with pytest.raises(StorageError):
         store.list_drift_events_for_date("2026-01-02")
     with pytest.raises(StorageError):
@@ -1272,4 +1274,100 @@ def test_drift_event_insert_joins_outer_transaction_and_rolls_back(store: Canary
         raise RuntimeError("boom")
 
     assert store.list_drift_events_for_date("2026-01-02") == ()
-    assert store.latest_drift_event("alpha") is None
+    assert store.list_drift_events() == ()
+
+
+@pytest.mark.parametrize(
+    ("drift_type", "severity", "current_status", "current_tier", "details_template"),
+    [
+        pytest.param(
+            "tier_fallback",
+            "warning",
+            "degraded",
+            2,
+            "item_count={count}; tier_fallback: matched_tier=2",
+            id="tier-fallback",
+        ),
+        pytest.param(
+            "optional_field_drop",
+            "warning",
+            "degraded",
+            1,
+            "item_count={count}; optional_field_drop: notes=0.00 (baseline=1.00)",
+            id="optional-field-drop",
+        ),
+        pytest.param(
+            "schema_validation_failed",
+            "critical",
+            "broken",
+            1,
+            "item_count={count}; required field coverage below 1.0: title=0.95",
+            id="schema-validation-failed",
+        ),
+    ],
+)
+def test_item_count_fluctuation_does_not_defeat_drift_deduplication(
+    store: CanaryStore,
+    drift_type: DriftType,
+    severity: Severity,
+    current_status: SourceState,
+    current_tier: int,
+    details_template: str,
+) -> None:
+    first_run = _seed_run(store, checked_at=NOW, status=current_status)
+    second_run = _seed_run(store, checked_at=LATER, status=current_status)
+
+    first_id = store.insert_drift_event(
+        _drift_event(
+            run_id=first_run,
+            detected_at=NOW,
+            severity=severity,
+            drift_type=drift_type,
+            current_status=current_status,
+            current_tier=current_tier,
+            details=details_template.format(count=20),
+        )
+    )
+    second_id = store.insert_drift_event(
+        _drift_event(
+            run_id=second_run,
+            detected_at=LATER,
+            severity=severity,
+            drift_type=drift_type,
+            current_status=current_status,
+            current_tier=current_tier,
+            details=details_template.format(count=19),
+        )
+    )
+
+    assert first_id is not None
+    assert second_id is None
+    assert len(store.list_drift_events_for_date("2026-01-02")) == 1
+
+
+def test_cardinality_warning_item_count_change_inserts_a_new_event(
+    store: CanaryStore,
+) -> None:
+    first_run = _seed_run(store, checked_at=NOW, status="degraded")
+    second_run = _seed_run(store, checked_at=LATER, status="degraded")
+
+    first_id = store.insert_drift_event(
+        _drift_event(
+            run_id=first_run,
+            detected_at=NOW,
+            drift_type="cardinality_warning",
+            details="item_count=10; cardinality_warning: item_count=10 within warning band",
+        )
+    )
+    second_id = store.insert_drift_event(
+        _drift_event(
+            run_id=second_run,
+            detected_at=LATER,
+            drift_type="cardinality_warning",
+            details="item_count=11; cardinality_warning: item_count=11 within warning band",
+        )
+    )
+
+    assert first_id is not None
+    assert second_id is not None
+    assert second_id != first_id

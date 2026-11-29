@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta, timezone
@@ -120,6 +121,8 @@ def _not_modified(*, etag: str | None = None, last_modified: str | None = None) 
 def _transport_for(
     config: CanaryConfig,
     handler: Handler,
+    *,
+    environ: Mapping[str, str] | None = None,
 ) -> Generator[tuple[HttpTransport, FakeClock]]:
     clock = FakeClock()
     client = httpx.Client(
@@ -133,7 +136,7 @@ def _transport_for(
             client=client,
             sleep=clock.sleep,
             monotonic=clock.monotonic,
-            environ={},
+            environ={} if environ is None else environ,
         ) as transport:
             yield transport, clock
     finally:
@@ -240,9 +243,6 @@ def test_initial_healthy_200_registers_source_run_and_baseline(
     assert item.exit_code == EXIT_SUCCESS
     assert item.run_id == 1
     assert item.config_changed is False
-    assert item.evaluation is not None
-    assert item.evaluation.events == ()
-    assert item.response is not None
 
     source = _source(store, FEDREG)
     assert source.last_status == "healthy"
@@ -307,8 +307,6 @@ def test_second_200_with_etag_then_304_carries_metrics_forward(
     assert item.status == "healthy"
     assert item.exit_code == EXIT_SUCCESS
     assert item.run_id == 2
-    assert item.response is not None
-    assert item.response.status_code == 304
 
     first_run = store.get_probe_run(1)
     second_run = store.get_probe_run(2)
@@ -365,8 +363,6 @@ def test_changed_skeleton_rotates_baseline_and_logs_event(
     item = _single(second)
     assert item.status == "changed"
     assert item.exit_code == EXIT_SUCCESS
-    assert item.evaluation is not None
-    assert [event.drift_type for event in item.evaluation.events] == ["skeleton_changed"]
 
     first_run = store.get_probe_run(1)
     second_run = store.get_probe_run(2)
@@ -417,8 +413,6 @@ def test_304_after_changed_evaluates_healthy_without_duplicate_event(
     item = _single(last_result)
     assert item.status == "healthy"
     assert item.exit_code == EXIT_SUCCESS
-    assert item.evaluation is not None
-    assert item.evaluation.events == ()
     assert item.run_id == 3
 
     third_run = store.get_probe_run(3)
@@ -476,8 +470,6 @@ def test_304_after_degraded_stays_degraded_with_one_warning_event(
     item = _single(third)
     assert item.status == "degraded"
     assert item.exit_code == EXIT_DEGRADED
-    assert item.evaluation is not None
-    assert [event.drift_type for event in item.evaluation.events] == ["tier_fallback"]
 
     second_run = store.get_probe_run(2)
     third_run = store.get_probe_run(3)
@@ -539,8 +531,6 @@ def test_config_change_clears_baseline_forces_unconditional_and_resets(
     assert item.exit_code == EXIT_SUCCESS
     assert item.config_changed is True
     assert item.run_id == 2
-    assert item.evaluation is not None
-    assert [event.drift_type for event in item.evaluation.events] == ["config_changed"]
 
     source = _source(store, FEDREG)
     assert source.baseline_run_id == 2
@@ -576,7 +566,6 @@ def test_broken_fedreg_fixture_persists_run_and_event(
     assert item.run_id == 1
     assert item.error_message is not None
     assert "required field coverage below 1.0" in item.error_message
-    assert item.evaluation is not None
 
     run = _latest_run(store, FEDREG)
     assert run.status == "broken"
@@ -619,7 +608,6 @@ def test_transport_unavailable_persists_run_and_transport_event(
     assert item.status == "unavailable"
     assert item.exit_code == EXIT_UNAVAILABLE
     assert item.run_id == 1
-    assert item.response is None
     assert item.error_message == "upstream request failed at the transport layer"
     assert len(requests) == 2
     assert clock.sleeps
@@ -672,7 +660,6 @@ def test_payload_rejected_parse_error_is_broken(
     assert item.status == "broken"
     assert item.exit_code == EXIT_CONTRACT_ERROR
     assert item.run_id == 1
-    assert item.response is None
     assert item.error_message is not None
     assert "JSON response does not start" in item.error_message
     assert "payload-secret-marker" not in item.error_message
@@ -725,7 +712,6 @@ def test_payload_rejected_transport_unavailable_is_unavailable(
     assert item.status == "unavailable"
     assert item.exit_code == EXIT_UNAVAILABLE
     assert item.run_id == 1
-    assert item.response is None
     assert item.error_message == "response Content-Type is not textual"
 
     run = _latest_run(store, FEDREG)
@@ -816,7 +802,7 @@ def test_storage_failure_is_isolated_and_other_sources_still_persist(
         assert healthy.run_id == 1
 
         assert store.get_latest_probe_run(DATAGOV) is None
-        assert _source(store, DATAGOV).last_status is None
+        assert store.get_source(DATAGOV) is None
         assert _source(store, FEDREG).last_status == "healthy"
         assert _latest_run(store, FEDREG).status == "healthy"
 
@@ -869,7 +855,7 @@ def test_unknown_selected_slug_raises_before_any_probe(
         )
 
     assert requests == []
-    assert store.list_sources() == ()
+    assert store.get_source(FEDREG) is None
 
 
 def test_all_enabled_sources_are_probed_when_selection_is_none(
@@ -896,7 +882,7 @@ def test_all_enabled_sources_are_probed_when_selection_is_none(
     assert store.get_source(SEC) is None
 
 
-def test_disabled_selected_sources_are_skipped_with_success(
+def test_disabled_selected_sources_raise_usage_error(
     config: CanaryConfig,
     store: CanaryStore,
 ) -> None:
@@ -907,8 +893,11 @@ def test_disabled_selected_sources_are_skipped_with_success(
         requests.append(request)
         return _json_ok("fedreg_documents_healthy.json")
 
-    with _transport_for(disabled, handler) as (transport, _clock):
-        result = run_check(
+    with (
+        _transport_for(disabled, handler) as (transport, _clock),
+        pytest.raises(UnknownSourceError, match="disabled"),
+    ):
+        run_check(
             disabled,
             store=store,
             transport=transport,
@@ -916,12 +905,8 @@ def test_disabled_selected_sources_are_skipped_with_success(
             now=FIXED_NOW,
         )
 
-    assert result.results == ()
-    assert result.exit_code == EXIT_SUCCESS
-    assert result.checked_at == CHECKED_AT
-    assert result.report_date == REPORT_DATE
     assert requests == []
-    assert store.list_sources() == ()
+    assert store.get_source(FEDREG) is None
 
 
 def test_two_identical_degraded_runs_insert_one_drift_event(
@@ -1246,3 +1231,351 @@ def test_broken_error_messages_do_not_leak_payload_or_header_values(
     assert len(events) == 1
     assert "Synthetic" not in events[0].details
     assert "sensitive-fixture-etag" not in events[0].details
+
+
+# ---------------------------------------------------------------------------
+# Audit regressions
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("updates", "payload"),
+    [
+        pytest.param(
+            {"items_mode": "columnar"},
+            {"results": {"first": ["a", "b"], "second": ["a"]}},
+            id="ragged-columnar",
+        ),
+        pytest.param(
+            {},
+            {"results": [1, 2]},
+            id="non-dict-items",
+        ),
+        pytest.param(
+            {},
+            {"results": {"unexpected": "mapping"}},
+            id="non-list-container",
+        ),
+    ],
+)
+def test_unusable_json_shapes_are_schema_validation_failed_not_cardinality(
+    config: CanaryConfig,
+    store: CanaryStore,
+    updates: dict[str, object],
+    payload: dict[str, object],
+) -> None:
+    profile_config = _with_source_update(config, FEDREG, **updates)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/json"},
+            content=json.dumps(payload).encode("utf-8"),
+        )
+
+    with _transport_for(profile_config, handler) as (transport, _clock):
+        result = run_check(
+            profile_config,
+            store=store,
+            transport=transport,
+            selected_slugs=[FEDREG],
+            now=FIXED_NOW,
+        )
+
+    assert result.exit_code == EXIT_CONTRACT_ERROR
+    item = _single(result)
+    assert item.status == "broken"
+    assert item.exit_code == EXIT_CONTRACT_ERROR
+    assert item.run_id == 1
+
+    run = _latest_run(store, FEDREG)
+    assert run.status == "broken"
+    assert run.error_message is not None
+    events = _events_for(store, FEDREG)
+    assert len(events) == 1
+    assert events[0].drift_type == "schema_validation_failed"
+    assert events[0].current_status == "broken"
+
+
+@pytest.mark.parametrize(
+    ("prior_status", "prior_http_status"),
+    [
+        pytest.param("broken", 200, id="broken"),
+        pytest.param("unavailable", None, id="unavailable"),
+    ],
+)
+def test_unsolicited_304_after_broken_or_unavailable_is_unavailable(
+    config: CanaryConfig,
+    store: CanaryStore,
+    prior_status: SourceState,
+    prior_http_status: int | None,
+) -> None:
+    requests: list[httpx.Request] = []
+    responses = iter(
+        [
+            _json_ok("fedreg_documents_healthy.json", etag='"healthy-etag"'),
+            _not_modified(etag='"stale-etag"'),
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return next(responses)
+
+    with _transport_for(config, handler) as (transport, _clock):
+        first = run_check(
+            config,
+            store=store,
+            transport=transport,
+            selected_slugs=[FEDREG],
+            now=FIXED_NOW,
+        )
+        baseline_id = _single(first).run_id
+        assert baseline_id is not None
+
+        _insert_run(
+            store,
+            FEDREG,
+            status=prior_status,
+            checked_at=LATER,
+            http_status=prior_http_status,
+            etag='"stale-etag"',
+            matched_tier=None,
+            item_count=0,
+            field_coverage={},
+            skeleton_hash=None,
+            skeleton_paths=(),
+            error_message=f"prior {prior_status} run",
+        )
+        store.update_source_after_run(
+            slug=FEDREG,
+            status=prior_status,
+            checked_at=LATER,
+            baseline_run_id=baseline_id,
+            updated_at=LATER,
+        )
+
+        second = run_check(
+            config,
+            store=store,
+            transport=transport,
+            selected_slugs=[FEDREG],
+            now=FIXED_NOW,
+        )
+
+    assert "if-none-match" not in requests[1].headers
+    assert "if-modified-since" not in requests[1].headers
+    assert second.exit_code == EXIT_UNAVAILABLE
+    item = _single(second)
+    assert item.status == "unavailable"
+    assert item.exit_code == EXIT_UNAVAILABLE
+    assert item.run_id == 3
+    assert item.error_message is not None
+    assert "304" in item.error_message
+
+    run = _latest_run(store, FEDREG)
+    assert run.status == "unavailable"
+    assert run.http_status == 304
+    assert run.item_count == 0
+    assert run.field_coverage == {}
+    assert run.skeleton_hash is None
+    assert run.skeleton_paths == ()
+
+    source = _source(store, FEDREG)
+    assert source.last_status == "unavailable"
+    assert source.baseline_run_id == 1
+    assert [event.drift_type for event in _events_for(store, FEDREG)] == ["transport_unavailable"]
+
+
+def test_unsolicited_304_after_config_change_is_unavailable(
+    config: CanaryConfig,
+    store: CanaryStore,
+) -> None:
+    updated_config = _with_source_update(config, FEDREG, max_items=60)
+    requests: list[httpx.Request] = []
+    responses = iter(
+        [
+            _json_ok("fedreg_documents_healthy.json", etag='"fedreg-v1"'),
+            _not_modified(etag='"stale-etag"'),
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return next(responses)
+
+    with _transport_for(config, handler) as (transport, _clock):
+        first = run_check(
+            config,
+            store=store,
+            transport=transport,
+            selected_slugs=[FEDREG],
+            now=FIXED_NOW,
+        )
+        second = run_check(
+            updated_config,
+            store=store,
+            transport=transport,
+            selected_slugs=[FEDREG],
+            now=FIXED_NOW,
+        )
+
+    assert first.exit_code == EXIT_SUCCESS
+    assert "if-none-match" not in requests[1].headers
+    assert second.exit_code == EXIT_UNAVAILABLE
+    item = _single(second)
+    assert item.status == "unavailable"
+    assert item.config_changed is True
+    assert item.run_id == 2
+
+    run = _latest_run(store, FEDREG)
+    assert run.status == "unavailable"
+    assert run.http_status == 304
+    assert run.item_count == 0
+    assert run.field_coverage == {}
+    assert run.skeleton_hash is None
+
+    source = _source(store, FEDREG)
+    assert source.last_status == "unavailable"
+    assert source.baseline_run_id is None
+    assert source.config_hash == updated_config.sources[FEDREG].config_hash
+    assert [event.drift_type for event in _events_for(store, FEDREG)] == [
+        "config_changed",
+        "transport_unavailable",
+    ]
+
+
+def test_interrupted_config_change_probe_keeps_old_hash_for_next_run(
+    config: CanaryConfig,
+    store: CanaryStore,
+) -> None:
+    updated_config = _with_source_update(config, FEDREG, max_items=60)
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if len(requests) == 1:
+            return _json_ok("fedreg_documents_healthy.json", etag='"fedreg-v1"')
+        if len(requests) == 2:
+            raise RuntimeError("simulated interruption")
+        return _json_ok("fedreg_documents_healthy.json", etag='"fedreg-v2"')
+
+    with _transport_for(config, handler) as (transport, _clock):
+        first = run_check(
+            config,
+            store=store,
+            transport=transport,
+            selected_slugs=[FEDREG],
+            now=FIXED_NOW,
+        )
+        interrupted = run_check(
+            updated_config,
+            store=store,
+            transport=transport,
+            selected_slugs=[FEDREG],
+            now=FIXED_NOW,
+        )
+        interrupted_hash = _source(store, FEDREG).config_hash
+        recovered = run_check(
+            updated_config,
+            store=store,
+            transport=transport,
+            selected_slugs=[FEDREG],
+            now=FIXED_NOW,
+        )
+
+    assert first.exit_code == EXIT_SUCCESS
+    assert interrupted.exit_code == EXIT_UNAVAILABLE
+    assert _single(interrupted).run_id is None
+    assert interrupted_hash == config.sources[FEDREG].config_hash
+
+    assert recovered.exit_code == EXIT_SUCCESS
+    recovered_item = _single(recovered)
+    assert recovered_item.status == "healthy"
+    assert recovered_item.config_changed is True
+    assert recovered_item.run_id == 2
+    assert [event.drift_type for event in _events_for(store, FEDREG)] == ["config_changed"]
+
+
+def test_dotenv_example_placeholder_header_is_unavailable(
+    config: CanaryConfig,
+    store: CanaryStore,
+) -> None:
+    placeholder = "SampleCompanyName AdminContact@<sample company domain>.com"
+    placeholder_config = _with_source_update(
+        config,
+        FEDREG,
+        headers={"User-Agent": "${SEC_USER_AGENT}"},
+    )
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return _json_ok("fedreg_documents_healthy.json")
+
+    with _transport_for(
+        placeholder_config,
+        handler,
+        environ={"SEC_USER_AGENT": placeholder},
+    ) as (transport, _clock):
+        result = run_check(
+            placeholder_config,
+            store=store,
+            transport=transport,
+            selected_slugs=[FEDREG],
+            now=FIXED_NOW,
+        )
+
+    assert requests == []
+    assert result.exit_code == EXIT_UNAVAILABLE
+    item = _single(result)
+    assert item.status == "unavailable"
+    assert item.exit_code == EXIT_UNAVAILABLE
+    assert item.run_id == 1
+    assert item.error_message is not None
+    assert "SEC_USER_AGENT" in item.error_message
+
+    run = _latest_run(store, FEDREG)
+    assert run.status == "unavailable"
+    assert run.http_status is None
+    assert run.error_message == item.error_message
+
+
+def test_deeply_nested_json_is_broken_with_a_persisted_run(
+    config: CanaryConfig,
+    store: CanaryStore,
+) -> None:
+    payload = (b"[" * 10_000) + b"0" + (b"]" * 10_000)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/json"},
+            content=payload,
+        )
+
+    with _transport_for(config, handler) as (transport, _clock):
+        result = run_check(
+            config,
+            store=store,
+            transport=transport,
+            selected_slugs=[FEDREG],
+            now=FIXED_NOW,
+        )
+
+    assert result.exit_code == EXIT_CONTRACT_ERROR
+    item = _single(result)
+    assert item.status == "broken"
+    assert item.exit_code == EXIT_CONTRACT_ERROR
+    assert item.run_id == 1
+    assert item.error_message is not None
+
+    run = _latest_run(store, FEDREG)
+    assert run.run_id == 1
+    assert run.status == "broken"
+    assert run.http_status == 200
+    assert run.error_message == item.error_message
+
+    events = _events_for(store, FEDREG)
+    assert len(events) == 1
+    assert events[0].drift_type == "parse_error"

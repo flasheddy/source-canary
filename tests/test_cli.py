@@ -6,7 +6,7 @@ import json
 import sqlite3
 import subprocess
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,6 +28,8 @@ from source_canary.http import HttpTransport
 from source_canary.models import Settings
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_SOURCES = REPO_ROOT / "sources.toml"
 FIXED_NOW = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
 CHECKED_AT = "2026-01-02T03:04:05Z"
 REPORT_DATE = "2026-01-02"
@@ -120,6 +122,7 @@ class MockTransportFactory:
     """Builds offline transports from a shared httpx mock handler."""
 
     handler: Handler
+    environ: Mapping[str, str] | None = None
     clients: list[httpx.Client] = field(default_factory=list)
 
     def __call__(self, settings: Settings) -> HttpTransport:
@@ -133,7 +136,7 @@ class MockTransportFactory:
             settings,
             client=client,
             sleep=lambda _seconds: None,
-            environ={},
+            environ={} if self.environ is None else self.environ,
         )
 
     def close(self) -> None:
@@ -143,11 +146,15 @@ class MockTransportFactory:
 
 
 @pytest.fixture
-def make_transport() -> Iterator[Callable[[Handler], MockTransportFactory]]:
+def make_transport() -> Iterator[Callable[..., MockTransportFactory]]:
     factories: list[MockTransportFactory] = []
 
-    def make(handler: Handler) -> MockTransportFactory:
-        factory = MockTransportFactory(handler)
+    def make(
+        handler: Handler,
+        *,
+        environ: Mapping[str, str] | None = None,
+    ) -> MockTransportFactory:
+        factory = MockTransportFactory(handler, environ=environ)
         factories.append(factory)
         return factory
 
@@ -288,7 +295,7 @@ def test_list_without_database_reports_unprobed_and_does_not_create_db(
 
 def test_list_with_database_shows_latest_statuses(
     tmp_path: Path,
-    make_transport: Callable[[Handler], MockTransportFactory],
+    make_transport: Callable[..., MockTransportFactory],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     config_path = _write_config(tmp_path)
@@ -324,7 +331,7 @@ def test_list_with_database_shows_latest_statuses(
 
 def test_check_initial_healthy_creates_database_and_all_artifacts(
     tmp_path: Path,
-    make_transport: Callable[[Handler], MockTransportFactory],
+    make_transport: Callable[..., MockTransportFactory],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     config_path = _write_config(tmp_path)
@@ -377,7 +384,7 @@ def test_check_initial_healthy_creates_database_and_all_artifacts(
 
 def test_check_json_output_shape(
     tmp_path: Path,
-    make_transport: Callable[[Handler], MockTransportFactory],
+    make_transport: Callable[..., MockTransportFactory],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     config_path = _write_config(tmp_path)
@@ -419,7 +426,7 @@ def test_check_json_output_shape(
 
 def test_check_source_only_probes_selected_source(
     tmp_path: Path,
-    make_transport: Callable[[Handler], MockTransportFactory],
+    make_transport: Callable[..., MockTransportFactory],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     config_path = _write_config(tmp_path)
@@ -452,7 +459,7 @@ def test_check_source_only_probes_selected_source(
 
 def test_check_unknown_source_returns_usage_error_without_creating_db(
     tmp_path: Path,
-    make_transport: Callable[[Handler], MockTransportFactory],
+    make_transport: Callable[..., MockTransportFactory],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     config_path = _write_config(tmp_path)
@@ -475,7 +482,7 @@ def test_check_unknown_source_returns_usage_error_without_creating_db(
 
 def test_check_partial_run_merges_prior_source_state(
     tmp_path: Path,
-    make_transport: Callable[[Handler], MockTransportFactory],
+    make_transport: Callable[..., MockTransportFactory],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     config_path = _write_config(tmp_path)
@@ -520,7 +527,7 @@ def test_check_partial_run_merges_prior_source_state(
 
 def test_check_broken_source_exits_contract_error(
     tmp_path: Path,
-    make_transport: Callable[[Handler], MockTransportFactory],
+    make_transport: Callable[..., MockTransportFactory],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     config_path = _write_config(tmp_path)
@@ -556,7 +563,7 @@ def test_check_broken_source_exits_contract_error(
 
 def test_check_unavailable_source_exits_unavailable(
     tmp_path: Path,
-    make_transport: Callable[[Handler], MockTransportFactory],
+    make_transport: Callable[..., MockTransportFactory],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     config_path = _write_config(tmp_path)
@@ -582,7 +589,7 @@ def test_check_unavailable_source_exits_unavailable(
 
 def test_check_strict_changed_exits_degraded(
     tmp_path: Path,
-    make_transport: Callable[[Handler], MockTransportFactory],
+    make_transport: Callable[..., MockTransportFactory],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     config_path = _write_config(tmp_path)
@@ -644,7 +651,7 @@ def test_check_invalid_config_returns_usage_error(
 
 def test_check_artifact_failure_returns_unavailable(
     tmp_path: Path,
-    make_transport: Callable[[Handler], MockTransportFactory],
+    make_transport: Callable[..., MockTransportFactory],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     config_path = _write_config(tmp_path)
@@ -666,7 +673,7 @@ def test_check_artifact_failure_returns_unavailable(
 
 def test_report_default_writes_all_artifacts_for_latest_run_date(
     tmp_path: Path,
-    make_transport: Callable[[Handler], MockTransportFactory],
+    make_transport: Callable[..., MockTransportFactory],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     config_path = _write_config(tmp_path)
@@ -716,7 +723,7 @@ def test_report_default_writes_all_artifacts_for_latest_run_date(
 
 def test_report_historical_date_writes_only_the_report(
     tmp_path: Path,
-    make_transport: Callable[[Handler], MockTransportFactory],
+    make_transport: Callable[..., MockTransportFactory],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     config_path = _write_config(tmp_path)
@@ -897,3 +904,283 @@ def test_list_corrupt_schema_version_returns_unavailable(
     assert code == EXIT_UNAVAILABLE
     assert captured.out == ""
     assert "error:" in captured.err
+
+
+# ---------------------------------------------------------------------------
+# Audit regressions
+# ---------------------------------------------------------------------------
+
+
+def test_check_out_dir_file_fails_before_creating_database(
+    tmp_path: Path,
+    make_transport: Callable[..., MockTransportFactory],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config_path = _write_config(tmp_path)
+    db_path = tmp_path / "canary.db"
+    out_dir = tmp_path / "out"
+    out_dir.write_text("not a directory", encoding="utf-8")
+
+    code = main(
+        _check_args(config_path, db_path, out_dir, "--source", "alpha"),
+        now=FIXED_NOW,
+        transport_factory=make_transport(_healthy_handler),
+    )
+    captured = capsys.readouterr()
+
+    assert code == EXIT_UNAVAILABLE
+    assert captured.out == ""
+    assert "error:" in captured.err
+    assert not db_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("target", "replacement"),
+    [
+        pytest.param('selector = "results"', 'selector = "div["', id="tier"),
+        pytest.param('selector = "title"', 'selector = "h2["', id="field"),
+    ],
+)
+def test_validate_rejects_invalid_css_selectors(
+    tmp_path: Path,
+    target: str,
+    replacement: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    source = (
+        _SOURCE_BLOCK.format(slug="alpha", name="Alpha Documents")
+        .replace('kind = "json"', 'kind = "html"')
+        .replace(target, replacement, 1)
+    )
+    config_path = tmp_path / "sources.toml"
+    config_path.write_text(_SETTINGS_BLOCK + source, encoding="utf-8")
+
+    code = main(["validate", "--config", str(config_path)])
+    captured = capsys.readouterr()
+
+    assert code == EXIT_EX_USAGE
+    assert captured.out == ""
+    assert "error:" in captured.err
+
+
+def test_check_disabled_source_slug_is_a_usage_error(
+    tmp_path: Path,
+    make_transport: Callable[..., MockTransportFactory],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    source = _SOURCE_BLOCK.format(slug="alpha", name="Alpha Documents").replace(
+        "enabled = true", "enabled = false"
+    )
+    config_path = tmp_path / "sources.toml"
+    config_path.write_text(_SETTINGS_BLOCK + source, encoding="utf-8")
+    db_path = tmp_path / "canary.db"
+    out_dir = tmp_path / "out"
+
+    code = main(
+        _check_args(config_path, db_path, out_dir, "--source", "alpha"),
+        now=FIXED_NOW,
+        transport_factory=make_transport(_unexpected_handler),
+    )
+    captured = capsys.readouterr()
+
+    assert code == EXIT_EX_USAGE
+    assert captured.out == ""
+    assert "alpha" in captured.err
+    assert not db_path.exists()
+    assert not out_dir.exists()
+
+
+def test_check_repo_sec_healthy_and_artifact_contract_keys(
+    tmp_path: Path,
+    make_transport: Callable[..., MockTransportFactory],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    db_path = tmp_path / "canary.db"
+    out_dir = tmp_path / "out"
+    environment = {"SEC_USER_AGENT": "source-canary-tests/0.1.0"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "data.sec.gov":
+            return _json_ok("sec_edgar_submissions_healthy.json")
+        return _json_ok("fedreg_documents_broken_schema.json")
+
+    code = main(
+        _check_args(
+            REPO_SOURCES,
+            db_path,
+            out_dir,
+            "--source",
+            "sec_edgar_submissions",
+            "--source",
+            "fedreg_documents",
+            "--json",
+        ),
+        now=FIXED_NOW,
+        environ=environment,
+        transport_factory=make_transport(handler, environ=environment),
+    )
+    captured = capsys.readouterr()
+
+    assert code == EXIT_CONTRACT_ERROR
+    payload = json.loads(captured.out)
+    results = {result["slug"]: result for result in payload["results"]}
+    assert results["sec_edgar_submissions"]["status"] == "healthy"
+    assert results["sec_edgar_submissions"]["exit_code"] == EXIT_SUCCESS
+    assert results["fedreg_documents"]["status"] == "broken"
+    assert results["fedreg_documents"]["exit_code"] == EXIT_CONTRACT_ERROR
+
+    manifest = _manifest(out_dir)
+    assert set(manifest) == {"schema_version", "generated_at", "summary", "sources"}
+    assert manifest["schema_version"] == "1.0"
+    assert manifest["generated_at"] == CHECKED_AT
+    summary = manifest["summary"]
+    assert isinstance(summary, dict)
+    assert set(cast("dict[str, object]", summary)) == {
+        "total",
+        "healthy",
+        "changed",
+        "degraded",
+        "broken",
+        "unavailable",
+        "unprobed",
+    }
+    assert summary == {
+        "total": 3,
+        "healthy": 1,
+        "changed": 0,
+        "degraded": 0,
+        "broken": 1,
+        "unavailable": 0,
+        "unprobed": 1,
+    }
+
+    sec_entry = _entry(manifest, "sec_edgar_submissions")
+    assert set(sec_entry) == {
+        "slug",
+        "name",
+        "url",
+        "kind",
+        "enabled",
+        "items_mode",
+        "preflight_readiness",
+        "bounds",
+        "tiers",
+        "fields",
+        "last_state",
+    }
+    assert sec_entry["preflight_readiness"] == "ok"
+    assert set(cast("dict[str, object]", sec_entry["bounds"])) == {
+        "min_items",
+        "warn_low_items",
+        "max_items",
+    }
+    tiers = cast("list[object]", sec_entry["tiers"])
+    assert len(tiers) == 1
+    assert set(cast("dict[str, object]", tiers[0])) == {"tier", "selector", "description"}
+    fields = cast("list[object]", sec_entry["fields"])
+    assert len(fields) == 5
+    for field_entry in fields:
+        assert set(cast("dict[str, object]", field_entry)) == {
+            "name",
+            "selector",
+            "attr",
+            "field_type",
+            "pattern",
+            "required",
+        }
+
+    sec_state = sec_entry["last_state"]
+    assert isinstance(sec_state, dict)
+    typed_sec_state = cast("dict[str, object]", sec_state)
+    assert set(typed_sec_state) == {
+        "run_id",
+        "status",
+        "preflight_readiness",
+        "active_tier",
+        "active_selector",
+        "checked_at",
+        "http_status",
+        "not_modified",
+        "latency_ms",
+        "item_count",
+        "field_coverage",
+        "skeleton_hash",
+        "baseline_skeleton_hash",
+        "error_message",
+    }
+    assert typed_sec_state["status"] == "healthy"
+    assert typed_sec_state["preflight_readiness"] == "ok"
+    assert typed_sec_state["active_tier"] == 1
+    assert typed_sec_state["active_selector"] == "filings.recent"
+    assert typed_sec_state["http_status"] == 200
+    assert typed_sec_state["not_modified"] is False
+    assert typed_sec_state["item_count"] == 60
+    assert typed_sec_state["error_message"] is None
+    assert typed_sec_state["skeleton_hash"] is not None
+    assert typed_sec_state["baseline_skeleton_hash"] == typed_sec_state["skeleton_hash"]
+    coverage = typed_sec_state["field_coverage"]
+    assert isinstance(coverage, dict)
+    assert set(cast("dict[str, object]", coverage)) == {
+        "accessionNumber",
+        "filingDate",
+        "form",
+        "primaryDocument",
+        "reportDate",
+    }
+
+    fedreg_state = _entry(manifest, "fedreg_documents")["last_state"]
+    assert isinstance(fedreg_state, dict)
+    typed_fedreg_state = cast("dict[str, object]", fedreg_state)
+    assert typed_fedreg_state["status"] == "broken"
+    assert typed_fedreg_state["preflight_readiness"] == "blocked"
+    assert typed_fedreg_state["active_tier"] is None
+    assert typed_fedreg_state["active_selector"] is None
+    assert typed_fedreg_state["error_message"] is not None
+
+    changes: object = json.loads((out_dir / "changes.json").read_text(encoding="utf-8"))
+    assert isinstance(changes, dict)
+    typed_changes = cast("dict[str, object]", changes)
+    assert set(typed_changes) == {
+        "schema_version",
+        "generated_at",
+        "report_date",
+        "total_events",
+        "events",
+    }
+    assert typed_changes["schema_version"] == "1.0"
+    assert typed_changes["generated_at"] == CHECKED_AT
+    assert typed_changes["report_date"] == REPORT_DATE
+    assert typed_changes["total_events"] == 1
+    events = cast("list[object]", typed_changes["events"])
+    assert len(events) == 1
+    event = cast("dict[str, object]", events[0])
+    assert set(event) == {
+        "event_id",
+        "run_id",
+        "slug",
+        "detected_at",
+        "severity",
+        "drift_type",
+        "previous_status",
+        "current_status",
+        "previous_skeleton_hash",
+        "current_skeleton_hash",
+        "previous_tier",
+        "current_tier",
+        "added_paths",
+        "removed_paths",
+        "details",
+    }
+    assert event["slug"] == "fedreg_documents"
+    assert event["severity"] == "critical"
+    assert event["drift_type"] == "schema_validation_failed"
+    assert event["previous_status"] is None
+    assert event["current_status"] == "broken"
+    assert event["previous_skeleton_hash"] is None
+    assert event["current_skeleton_hash"] is not None
+    assert event["previous_tier"] is None
+    assert event["current_tier"] == 1
+    assert isinstance(event["added_paths"], list)
+    assert isinstance(event["removed_paths"], list)
+    assert isinstance(event["details"], str)
+    assert event["details"]

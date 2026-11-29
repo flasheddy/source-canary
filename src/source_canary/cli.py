@@ -201,6 +201,11 @@ def _run_check(
         unknown = sorted({slug for slug in selected if slug not in config.sources})
         if unknown:
             raise _UsageError("unknown source slug(s): " + ", ".join(unknown))
+        disabled = sorted({slug for slug in selected if not config.sources[slug].enabled})
+        if disabled:
+            raise _UsageError("disabled source slug(s): " + ", ".join(disabled))
+
+    _validate_out_dir(Path(args.out_dir))
 
     store: CanaryStore | None = None
     transport: HttpTransport | None = None
@@ -378,6 +383,11 @@ def _run_list(
     else:
         print("\n".join(_list_table(rows)))
     return EXIT_SUCCESS
+
+
+def _validate_out_dir(path: Path) -> None:
+    if path.exists() and not path.is_dir():
+        raise OSError(f"output path is not a directory: {path}")
 
 
 def _load_config(

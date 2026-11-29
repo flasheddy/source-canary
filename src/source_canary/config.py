@@ -2,18 +2,17 @@
 
 from __future__ import annotations
 
-import ipaddress
 import os
-import re
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 from typing import cast
-from urllib.parse import urlsplit
 
 from pydantic import ValidationError
+from selectolax.lexbor import LexborHTMLParser, SelectolaxError
 
-from source_canary.models import CanaryConfig, SourceProfile
+from source_canary.boundary import header_placeholder_variable, normalize_host, validate_https_url
+from source_canary.models import CanaryConfig
 
 _FORBIDDEN_HEADERS = frozenset(
     {
@@ -23,8 +22,6 @@ _FORBIDDEN_HEADERS = frozenset(
         "set-cookie",
     }
 )
-_HEADER_PLACEHOLDER = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
-_HOST_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
 
 class ConfigError(ValueError):
@@ -66,6 +63,7 @@ def load_config(
         config = CanaryConfig.model_validate(raw)
     except ValidationError as exc:
         raise ConfigError(_format_validation_error(path, exc)) from exc
+    _validate_selectors(config)
     _validate_urls_and_allowlist(config)
     return config
 
@@ -142,95 +140,53 @@ def _expand_headers(raw: dict[str, object], environment: Mapping[str, str]) -> N
 
 
 def _expand_header_value(value: str, environment: Mapping[str, str]) -> str:
-    match = _HEADER_PLACEHOLDER.fullmatch(value)
-    if match is None:
+    variable = header_placeholder_variable(value)
+    if variable is None:
         return value
-    replacement = environment.get(match.group(1))
+    replacement = environment.get(variable)
     if replacement is None or not replacement.strip():
         return value
     return replacement
 
 
-def _validate_urls_and_allowlist(config: CanaryConfig) -> None:
-    allowed_hosts = {
-        _normalize_host(host, context="settings.allowed_hosts", reject_private=False)
-        for host in config.settings.allowed_hosts
-    }
+def _validate_selectors(config: CanaryConfig) -> None:
+    parser = LexborHTMLParser("")
     for slug, profile in config.sources.items():
-        host = _validate_source_url(profile, slug)
+        if profile.kind != "html":
+            continue
+        for tier in profile.tiers:
+            try:
+                parser.css(tier.selector)
+            except SelectolaxError as exc:
+                raise ConfigError(
+                    f"source {slug!r} tier {tier.tier} has an invalid CSS selector"
+                ) from exc
+        for field in profile.fields:
+            try:
+                parser.css(field.selector)
+            except SelectolaxError as exc:
+                raise ConfigError(
+                    f"source {slug!r} field {field.name!r} has an invalid CSS selector"
+                ) from exc
+
+
+def _validate_urls_and_allowlist(config: CanaryConfig) -> None:
+    try:
+        allowed_hosts = {
+            normalize_host(host, context="settings.allowed_hosts", reject_private=False)
+            for host in config.settings.allowed_hosts
+        }
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+    for slug, profile in config.sources.items():
+        try:
+            host = validate_https_url(profile.url, context=f"source {slug!r}")
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
         if host not in allowed_hosts:
             raise ConfigError(
                 f"source {slug!r} host {host!r} is not present in settings.allowed_hosts"
             )
-
-
-def _validate_source_url(profile: SourceProfile, slug: str) -> str:
-    try:
-        parts = urlsplit(profile.url)
-    except ValueError as exc:
-        raise ConfigError(f"source {slug!r} has an invalid URL") from exc
-
-    if parts.scheme.lower() != "https":
-        raise ConfigError(f"source {slug!r} URL must use https://")
-    if not parts.netloc:
-        raise ConfigError(f"source {slug!r} URL must include a host")
-    if "@" in parts.netloc or parts.username is not None or parts.password is not None:
-        raise ConfigError(f"source {slug!r} URL must not include embedded credentials")
-
-    try:
-        _ = parts.port
-    except ValueError as exc:
-        raise ConfigError(f"source {slug!r} URL has an invalid port") from exc
-
-    host = parts.hostname
-    if not host:
-        raise ConfigError(f"source {slug!r} URL must include a host")
-    return _normalize_host(host, context=f"source {slug!r}")
-
-
-def _normalize_host(host: str, *, context: str, reject_private: bool = True) -> str:
-    candidate = host.strip().rstrip(".").lower()
-    if not candidate:
-        raise ConfigError(f"{context} contains an empty hostname")
-
-    try:
-        address = ipaddress.ip_address(candidate)
-    except ValueError:
-        pass
-    else:
-        if reject_private and _is_forbidden_address(address):
-            raise ConfigError(
-                f"{context} must not target a private, loopback, or link-local address"
-            )
-        return str(address)
-
-    try:
-        ascii_host = candidate.encode("idna").decode("ascii")
-    except UnicodeError as exc:
-        raise ConfigError(f"{context} contains an invalid hostname") from exc
-
-    if len(ascii_host) > 253:
-        raise ConfigError(f"{context} contains a hostname that is too long")
-    if any(_HOST_LABEL.fullmatch(label) is None for label in ascii_host.split(".")):
-        raise ConfigError(f"{context} contains an invalid hostname")
-    if reject_private and (ascii_host == "localhost" or ascii_host.endswith(".localhost")):
-        raise ConfigError(f"{context} must not target localhost")
-    return ascii_host
-
-
-def _is_forbidden_address(
-    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
-) -> bool:
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
-        return _is_forbidden_address(address.ipv4_mapped)
-    return (
-        address.is_private
-        or address.is_loopback
-        or address.is_link_local
-        or address.is_reserved
-        or address.is_unspecified
-        or address.is_multicast
-    )
 
 
 def _format_validation_error(path: Path, error: ValidationError) -> str:

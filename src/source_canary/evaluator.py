@@ -65,7 +65,6 @@ class EvaluationResult:
     exit_code: int
     events: tuple[DriftEventPlan, ...]
     baseline_action: _BaselineAction
-    baseline_run_id: int | None
 
 
 def metrics_from_extraction(result: ExtractionResult, *, run_id: int) -> RunMetrics:
@@ -106,26 +105,16 @@ def evaluate_extracted(
             exit_code=EXIT_CONTRACT_ERROR,
             events=tuple(events),
             baseline_action="preserve",
-            baseline_run_id=None if config_changed else _baseline_id(baseline),
         )
 
     degradation = _degradation_event(profile, current, active_baseline)
     if degradation is not None:
         events.append(degradation)
-        baseline_action: _BaselineAction
-        baseline_run_id: int | None
-        if active_baseline is None:
-            baseline_action = "set_current"
-            baseline_run_id = current.run_id
-        else:
-            baseline_action = "preserve"
-            baseline_run_id = active_baseline.run_id
         return EvaluationResult(
             status="degraded",
             exit_code=EXIT_DEGRADED,
             events=tuple(events),
-            baseline_action=baseline_action,
-            baseline_run_id=baseline_run_id,
+            baseline_action="set_current" if active_baseline is None else "preserve",
         )
 
     if (
@@ -140,7 +129,6 @@ def evaluate_extracted(
             exit_code=EXIT_DEGRADED if strict else EXIT_SUCCESS,
             events=tuple(events),
             baseline_action="set_current",
-            baseline_run_id=current.run_id,
         )
 
     if (
@@ -153,7 +141,6 @@ def evaluate_extracted(
             exit_code=EXIT_SUCCESS,
             events=tuple(events),
             baseline_action="set_current",
-            baseline_run_id=current.run_id,
         )
 
     return EvaluationResult(
@@ -161,7 +148,6 @@ def evaluate_extracted(
         exit_code=EXIT_SUCCESS,
         events=tuple(events),
         baseline_action="preserve",
-        baseline_run_id=active_baseline.run_id,
     )
 
 
@@ -190,13 +176,11 @@ def evaluate_unavailable(
         )
     )
 
-    active_baseline = None if config_changed else baseline
     return EvaluationResult(
         status="unavailable",
         exit_code=EXIT_UNAVAILABLE,
         events=tuple(events),
         baseline_action="preserve",
-        baseline_run_id=_baseline_id(active_baseline),
     )
 
 
@@ -225,23 +209,12 @@ def _broken_event(
             current,
         )
 
-    if current.item_count < profile.min_items or current.item_count > profile.max_items:
-        details = (
-            f"cardinality_out_of_bounds: item_count={current.item_count} outside "
-            f"[{profile.min_items}, {profile.max_items}]"
-        )
-        return _state_event(
-            "cardinality_out_of_bounds",
-            "critical",
-            details,
-            baseline,
-            current,
-        )
-
     failing_required = [
         f"{field.name}={current.field_coverage.get(field.name, 0.0):.2f}"
         for field in profile.fields
-        if field.required and current.field_coverage.get(field.name, 0.0) < 1.0
+        if current.item_count > 0
+        and field.required
+        and current.field_coverage.get(field.name, 0.0) < 1.0
     ]
     if failing_required or current.failure == "schema_validation_failed":
         parts = [f"item_count={current.item_count}"]
@@ -252,6 +225,19 @@ def _broken_event(
         details = "schema_validation_failed: " + "; ".join(parts)
         return _state_event(
             "schema_validation_failed",
+            "critical",
+            details,
+            baseline,
+            current,
+        )
+
+    if current.item_count < profile.min_items or current.item_count > profile.max_items:
+        details = (
+            f"cardinality_out_of_bounds: item_count={current.item_count} outside "
+            f"[{profile.min_items}, {profile.max_items}]"
+        )
+        return _state_event(
+            "cardinality_out_of_bounds",
             "critical",
             details,
             baseline,
@@ -363,10 +349,6 @@ def _skeleton_diff(
     added = tuple(sorted(set(current.skeleton_paths) - set(baseline.skeleton_paths)))
     removed = tuple(sorted(set(baseline.skeleton_paths) - set(current.skeleton_paths)))
     return added, removed
-
-
-def _baseline_id(baseline: RunMetrics | None) -> int | None:
-    return None if baseline is None else baseline.run_id
 
 
 __all__ = [

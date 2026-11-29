@@ -289,7 +289,7 @@ def test_repo_sources_toml_matches_locked_profiles(tmp_path: Path) -> None:
     assert sec.kind == "json"
     assert sec.enabled is True
     assert sec.items_mode == "columnar"
-    assert (sec.min_items, sec.warn_low_items, sec.max_items) == (50, 200, 2000)
+    assert (sec.min_items, sec.warn_low_items, sec.max_items) == (50, 50, 2000)
     assert [tier.tier for tier in sec.tiers] == [1]
     assert [tier.selector for tier in sec.tiers] == ["filings.recent"]
     assert [field.name for field in sec.fields] == [

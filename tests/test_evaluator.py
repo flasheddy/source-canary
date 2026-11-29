@@ -76,7 +76,6 @@ def test_initial_healthy_sets_baseline(
     assert result.exit_code == EXIT_SUCCESS
     assert result.events == ()
     assert result.baseline_action == "set_current"
-    assert result.baseline_run_id == 1
 
 
 def test_healthy_with_matching_baseline_preserves_baseline(
@@ -97,7 +96,6 @@ def test_healthy_with_matching_baseline_preserves_baseline(
     assert result.exit_code == EXIT_SUCCESS
     assert result.events == ()
     assert result.baseline_action == "preserve"
-    assert result.baseline_run_id == 1
 
 
 def test_changed_skeleton_rotates_baseline(
@@ -123,7 +121,6 @@ def test_changed_skeleton_rotates_baseline(
     assert event.added_paths == ("fixture_extension:str",)
     assert event.removed_paths == ()
     assert result.baseline_action == "set_current"
-    assert result.baseline_run_id == 2
 
 
 def test_changed_with_strict_exits_degraded(
@@ -146,7 +143,6 @@ def test_changed_with_strict_exits_degraded(
     assert len(result.events) == 1
     assert result.events[0].drift_type == "skeleton_changed"
     assert result.baseline_action == "set_current"
-    assert result.baseline_run_id == 2
 
 
 def test_changed_is_a_one_run_event_after_rotation(
@@ -163,7 +159,6 @@ def test_changed_is_a_one_run_event_after_rotation(
         previous_status="healthy",
     )
     assert first.status == "changed"
-    assert first.baseline_run_id == 2
 
     carried_forward = replace(changed, run_id=3)
     second = evaluate_extracted(
@@ -177,7 +172,6 @@ def test_changed_is_a_one_run_event_after_rotation(
     assert second.exit_code == EXIT_SUCCESS
     assert second.events == ()
     assert second.baseline_action == "preserve"
-    assert second.baseline_run_id == 2
 
 
 def test_degraded_tier_fallback_preserves_older_baseline(
@@ -203,7 +197,6 @@ def test_degraded_tier_fallback_preserves_older_baseline(
     assert "matched_tier=2" in event.details
     assert event.added_paths or event.removed_paths
     assert result.baseline_action == "preserve"
-    assert result.baseline_run_id == 1
 
 
 def test_degraded_cardinality_warning_band(
@@ -229,7 +222,6 @@ def test_degraded_cardinality_warning_band(
     assert event.severity == "warning"
     assert "item_count=10" in event.details
     assert result.baseline_action == "preserve"
-    assert result.baseline_run_id == 1
 
 
 def test_degraded_optional_field_drop(
@@ -262,7 +254,6 @@ def test_degraded_optional_field_drop(
     assert event.added_paths == ()
     assert event.removed_paths == ()
     assert result.baseline_action == "preserve"
-    assert result.baseline_run_id == 1
 
 
 def test_partial_optional_coverage_drop_is_not_degraded(
@@ -287,7 +278,6 @@ def test_partial_optional_coverage_drop_is_not_degraded(
     assert result.exit_code == EXIT_SUCCESS
     assert result.events == ()
     assert result.baseline_action == "preserve"
-    assert result.baseline_run_id == 1
 
 
 def test_degraded_without_baseline_sets_current(
@@ -305,7 +295,6 @@ def test_degraded_without_baseline_sets_current(
     assert result.events[0].added_paths == ()
     assert result.events[0].removed_paths == ()
     assert result.baseline_action == "set_current"
-    assert result.baseline_run_id == 5
 
 
 def test_parse_error_is_broken_and_preserves_baseline(
@@ -334,7 +323,6 @@ def test_parse_error_is_broken_and_preserves_baseline(
     assert event.added_paths == ()
     assert event.removed_paths == ()
     assert result.baseline_action == "preserve"
-    assert result.baseline_run_id == 1
 
 
 def test_no_tier_match_is_broken_and_preserves_baseline(
@@ -361,7 +349,6 @@ def test_no_tier_match_is_broken_and_preserves_baseline(
     assert event.added_paths == ()
     assert event.removed_paths == ()
     assert result.baseline_action == "preserve"
-    assert result.baseline_run_id == 1
 
 
 def test_cardinality_out_of_bounds_is_broken(
@@ -386,7 +373,6 @@ def test_cardinality_out_of_bounds_is_broken(
     assert event.severity == "critical"
     assert f"item_count={profile.min_items - 1}" in event.details
     assert result.baseline_action == "preserve"
-    assert result.baseline_run_id == 1
 
 
 def test_required_field_failure_is_broken_with_skeleton_diff(
@@ -416,7 +402,6 @@ def test_required_field_failure_is_broken_with_skeleton_diff(
     assert event.added_paths == ()
     assert event.removed_paths == ("publication_date:str",)
     assert result.baseline_action == "preserve"
-    assert result.baseline_run_id == 1
 
 
 def test_unavailable_transport_failure_preserves_baseline(
@@ -438,7 +423,6 @@ def test_unavailable_transport_failure_preserves_baseline(
     assert event.added_paths == ()
     assert event.removed_paths == ()
     assert result.baseline_action == "preserve"
-    assert result.baseline_run_id == 1
 
 
 def test_config_change_healthy_prepends_event_and_sets_baseline(
@@ -465,7 +449,6 @@ def test_config_change_healthy_prepends_event_and_sets_baseline(
     assert event.added_paths == ()
     assert event.removed_paths == ()
     assert result.baseline_action == "set_current"
-    assert result.baseline_run_id == 2
 
 
 def test_config_change_ignores_stale_baseline_for_classification(
@@ -488,7 +471,6 @@ def test_config_change_ignores_stale_baseline_for_classification(
     assert len(result.events) == 1
     assert result.events[0].drift_type == "config_changed"
     assert result.baseline_action == "set_current"
-    assert result.baseline_run_id == 2
 
 
 def test_config_change_broken_prepends_event_and_keeps_no_baseline(
@@ -515,7 +497,6 @@ def test_config_change_broken_prepends_event_and_keeps_no_baseline(
     assert result.events[0].severity == "info"
     assert result.events[1].severity == "critical"
     assert result.baseline_action == "preserve"
-    assert result.baseline_run_id is None
 
 
 def test_config_change_unavailable_keeps_no_baseline(
@@ -536,7 +517,6 @@ def test_config_change_unavailable_keeps_no_baseline(
         "transport_unavailable",
     ]
     assert result.baseline_action == "preserve"
-    assert result.baseline_run_id is None
 
 
 def test_simulated_304_after_changed_is_healthy(
@@ -551,7 +531,8 @@ def test_simulated_304_after_changed_is_healthy(
         baseline=baseline,
         previous_status="healthy",
     )
-    assert first.baseline_run_id == 2
+    assert first.status == "changed"
+    assert first.baseline_action == "set_current"
 
     carried_forward = replace(changed, run_id=3)
     second = evaluate_extracted(
@@ -565,7 +546,6 @@ def test_simulated_304_after_changed_is_healthy(
     assert second.exit_code == EXIT_SUCCESS
     assert second.events == ()
     assert second.baseline_action == "preserve"
-    assert second.baseline_run_id == 2
 
 
 def test_simulated_304_after_degraded_stays_degraded(
@@ -589,7 +569,6 @@ def test_simulated_304_after_degraded_stays_degraded(
         previous_status="healthy",
     )
     assert first.status == "degraded"
-    assert first.baseline_run_id == 1
 
     carried_forward = replace(degraded, run_id=3)
     second = evaluate_extracted(
@@ -605,7 +584,6 @@ def test_simulated_304_after_degraded_stays_degraded(
     assert second.events[0].drift_type == "tier_fallback"
     assert second.events[0].severity == "warning"
     assert second.baseline_action == "preserve"
-    assert second.baseline_run_id == 1
 
 
 def test_recovery_after_broken_sets_current_baseline(
@@ -626,7 +604,6 @@ def test_recovery_after_broken_sets_current_baseline(
     assert result.exit_code == EXIT_SUCCESS
     assert result.events == ()
     assert result.baseline_action == "set_current"
-    assert result.baseline_run_id == 3
 
 
 def test_recovery_after_degraded_sets_current_baseline(
@@ -647,7 +624,6 @@ def test_recovery_after_degraded_sets_current_baseline(
     assert result.exit_code == EXIT_SUCCESS
     assert result.events == ()
     assert result.baseline_action == "set_current"
-    assert result.baseline_run_id == 4
 
 
 def test_event_details_use_field_names_and_counts_not_fixture_values(

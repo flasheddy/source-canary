@@ -15,7 +15,6 @@ from source_canary.http import (
     InvalidRequestUrl,
     MissingHeaderEnvironment,
     PayloadRejected,
-    RedirectHop,
     ResponseTooLarge,
     RetryAfterTooLong,
     TransportUnavailable,
@@ -105,7 +104,6 @@ def transport_for(
     settings: Settings | None = None,
     clock: FakeClock | None = None,
     environ: Mapping[str, str] | None = None,
-    allowed_hosts: tuple[str, ...] | None = None,
 ) -> Generator[tuple[HttpTransport, httpx.Client, FakeClock]]:
     active_clock = clock if clock is not None else FakeClock()
     client = make_client(handler)
@@ -116,7 +114,6 @@ def transport_for(
             sleep=active_clock.sleep,
             monotonic=active_clock.monotonic,
             environ=environ,
-            allowed_hosts=allowed_hosts,
         ) as transport:
             yield transport, client, active_clock
     finally:
@@ -172,14 +169,11 @@ def test_fetch_returns_json_payload() -> None:
     with transport_for(handler) as (transport, _, _):
         response = transport.fetch(make_profile())
 
-    assert response.requested_url == "https://api.example.com/data.json"
-    assert response.final_url == "https://api.example.com/data.json"
     assert response.status_code == 200
-    assert response.headers["content-type"] == "application/json"
     assert response.content == JSON_PAYLOAD
-    assert response.redirects == ()
+    assert response.etag is None
+    assert response.last_modified is None
     assert response.elapsed_seconds == pytest.approx(0.0)
-    assert response.not_modified is False
     assert len(requests) == 1
     assert requests[0].method == "GET"
 
@@ -195,8 +189,8 @@ def test_fetch_returns_html_payload() -> None:
 
     assert response.status_code == 200
     assert response.content == HTML_PAYLOAD
-    assert response.content_type == "text/html; charset=utf-8"
-    assert response.not_modified is False
+    assert response.etag is None
+    assert response.last_modified is None
 
 
 def test_not_modified_returns_empty_body() -> None:
@@ -221,7 +215,6 @@ def test_not_modified_returns_empty_body() -> None:
         )
 
     assert response.status_code == 304
-    assert response.not_modified is True
     assert response.content == b""
     assert response.etag == '"v2"'
     assert response.last_modified == "Thu, 22 Oct 2015 07:28:00 GMT"
@@ -500,8 +493,11 @@ def test_retry_budget_is_global_across_redirect_hops() -> None:
 # --- Redirects -------------------------------------------------------------
 
 
-def test_same_host_redirect_is_followed_and_recorded() -> None:
+def test_same_host_redirect_is_followed() -> None:
+    calls: list[str] = []
+
     def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
         if request.url.path == "/start":
             return httpx.Response(301, headers={"location": "/next"})
         return json_response()
@@ -509,28 +505,24 @@ def test_same_host_redirect_is_followed_and_recorded() -> None:
     with transport_for(handler) as (transport, _, _):
         response = transport.fetch(make_profile(url="https://api.example.com/start"))
 
-    assert response.requested_url == "https://api.example.com/start"
-    assert response.final_url == "https://api.example.com/next"
-    assert response.redirects == (
-        RedirectHop(
-            url="https://api.example.com/start",
-            status_code=301,
-            location="https://api.example.com/next",
-        ),
-    )
+    assert response.status_code == 200
+    assert response.content == JSON_PAYLOAD
+    assert calls == ["/start", "/next"]
 
 
 def test_relative_location_is_resolved() -> None:
+    calls: list[str] = []
+
     def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
         if request.url.path == "/v1/start":
             return httpx.Response(302, headers={"location": "../next"})
         return json_response()
 
     with transport_for(handler) as (transport, _, _):
-        response = transport.fetch(make_profile(url="https://api.example.com/v1/start"))
+        transport.fetch(make_profile(url="https://api.example.com/v1/start"))
 
-    assert response.final_url == "https://api.example.com/next"
-    assert response.redirects[0].location == "https://api.example.com/next"
+    assert calls == ["/v1/start", "/next"]
 
 
 def test_four_redirects_raise_disallowed_redirect() -> None:
@@ -612,23 +604,6 @@ def test_redirect_to_private_or_loopback_host_raises_disallowed_redirect(locatio
         transport.fetch(make_profile(url="https://api.example.com/start"))
 
     assert calls == ["/start"]
-
-
-def test_allowed_hosts_argument_extends_allowlist() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/start":
-            return httpx.Response(301, headers={"location": "https://cdn.example.org/next"})
-        return json_response()
-
-    settings = make_settings(allowed_hosts=("api.example.com",))
-    with transport_for(handler, settings=settings, allowed_hosts=("cdn.example.org",)) as (
-        transport,
-        _,
-        _,
-    ):
-        response = transport.fetch(make_profile(url="https://api.example.com/start"))
-
-    assert response.final_url == "https://cdn.example.org/next"
 
 
 @pytest.mark.parametrize(
@@ -789,7 +764,7 @@ def test_unexpected_status_raises(status_code: int) -> None:
     assert clock.sleeps == []
 
 
-def test_response_properties_read_lowercased_headers() -> None:
+def test_response_reads_lowercased_validator_headers() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return json_response(
             headers={
@@ -804,10 +779,6 @@ def test_response_properties_read_lowercased_headers() -> None:
 
     assert response.etag == '"v1"'
     assert response.last_modified == "Wed, 21 Oct 2015 07:28:00 GMT"
-    assert response.content_type == "application/json; charset=utf-8"
-    assert "etag" in response.headers
-    assert "ETag" not in response.headers
-    assert response.not_modified is False
 
 
 # --- parse_retry_after ------------------------------------------------------

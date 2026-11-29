@@ -141,10 +141,16 @@ Extraction contract observability for declared data sources.
 
 positional arguments:
   {validate,check,report,list}
-    validate  Validate the configuration without probing or opening the database.
-    check     Probe enabled sources, persist results, and write artifacts.
-    report    Re-render artifacts and reports from persisted state.
-    list      List configured sources and their latest known status.
+    validate            Validate the configuration without probing or opening
+                        the database.
+    check               Probe enabled sources, persist results, and write
+                        artifacts.
+    report              Re-render artifacts and reports from persisted state.
+    list                List configured sources and their latest known status.
+
+options:
+  -h, --help            show this help message and exit
+  --version             show program's version number and exit
 ```
 
 ### Repository recipes
@@ -245,7 +251,7 @@ The first evaluated run establishes a baseline when none exists, including a deg
 | `0` | Success: all probed sources are healthy, or changed without `--strict`. |
 | `1` | Contract error: at least one source is broken. |
 | `3` | Degraded: at least one source is degraded, or changed with `--strict`. |
-| `64` | Usage or configuration error: invalid arguments, unknown source slug, invalid date, or invalid `sources.toml`. |
+| `64` | Usage or configuration error: invalid arguments, unknown or disabled source slug, invalid date, or invalid `sources.toml`. |
 | `69` | Unavailable: network, boundary, environment, runtime, or storage failure. |
 
 When a batch contains several outcomes, precedence is `64 > 1 > 69 > 3 > 0`. One failing source does not stop the remaining sources from being probed.

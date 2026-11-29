@@ -526,7 +526,7 @@ def test_no_matching_tier_returns_no_tier_match(
 ) -> None:
     profile = _with(
         repo_profiles["fedreg_documents"],
-        tiers=(_tier(1, "missing.path"), _tier(2, "count")),
+        tiers=(_tier(1, "missing.path"), _tier(2, "also_missing")),
     )
 
     result = extract_json(_payload("fedreg_documents_healthy.json"), profile)

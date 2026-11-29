@@ -8,7 +8,7 @@ drift events that reference it.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -17,7 +17,6 @@ from source_canary.db import (
     DriftEventInsert,
     ProbeRunInsert,
     ProbeRunRow,
-    SourceRegistration,
 )
 from source_canary.evaluator import (
     EvaluationResult,
@@ -53,8 +52,6 @@ class CheckSourceResult:
     status: SourceState
     exit_code: int
     run_id: int | None
-    evaluation: EvaluationResult | None
-    response: HttpResponse | None
     error_message: str | None
     config_changed: bool
 
@@ -101,8 +98,6 @@ def run_check(
                 status="unavailable",
                 exit_code=EXIT_UNAVAILABLE,
                 run_id=None,
-                evaluation=None,
-                response=None,
                 error_message=_unexpected_error_message(exc),
                 config_changed=False,
             )
@@ -127,7 +122,11 @@ def _select_slugs(
     if unknown:
         raise UnknownSourceError("unknown source slug(s): " + ", ".join(unknown))
 
-    return tuple(slug for slug in sorted(set(selected_slugs)) if config.sources[slug].enabled)
+    disabled = sorted({slug for slug in selected_slugs if not config.sources[slug].enabled})
+    if disabled:
+        raise UnknownSourceError("disabled source slug(s): " + ", ".join(disabled))
+
+    return tuple(sorted(set(selected_slugs)))
 
 
 def _probe_source(
@@ -147,14 +146,13 @@ def _probe_source(
     previous_latest = store.get_latest_probe_run(slug)
     previous_status = None if previous_latest is None else previous_latest.status
 
-    registration = store.register_source(slug, profile, now=checked_at)
-    config_changed = registration.config_changed
-    active_baseline = (
-        None if config_changed else _load_metrics(store, registration.source.baseline_run_id)
+    config_changed = (
+        existing_source is not None and existing_source.config_hash != profile.config_hash
     )
+    active_baseline = None if config_changed else existing_baseline
     conditional_headers = _conditional_headers(
-        registration,
-        previous_latest,
+        baseline_run_id=None if existing_source is None else existing_source.baseline_run_id,
+        previous_latest=previous_latest,
         config_changed=config_changed,
     )
 
@@ -168,7 +166,6 @@ def _probe_source(
             evaluation_baseline=active_baseline,
             existing_baseline=existing_baseline,
             previous_status=previous_status,
-            registration=registration,
             config_changed=config_changed,
             strict=strict,
             checked_at=checked_at,
@@ -177,11 +174,11 @@ def _probe_source(
     except TransportUnavailable as exc:
         return _persist_transport_unavailable(
             slug,
+            profile,
             store=store,
             evaluation_baseline=active_baseline,
             existing_baseline=existing_baseline,
             previous_status=previous_status,
-            registration=registration,
             config_changed=config_changed,
             checked_at=checked_at,
             exc=exc,
@@ -193,11 +190,11 @@ def _probe_source(
             profile,
             store=store,
             response=response,
+            conditional_headers=conditional_headers,
             previous_latest=previous_latest,
             previous_status=previous_status,
             evaluation_baseline=active_baseline,
             existing_baseline=existing_baseline,
-            registration=registration,
             config_changed=config_changed,
             strict=strict,
             checked_at=checked_at,
@@ -211,7 +208,6 @@ def _probe_source(
         previous_status=previous_status,
         evaluation_baseline=active_baseline,
         existing_baseline=existing_baseline,
-        registration=registration,
         config_changed=config_changed,
         strict=strict,
         checked_at=checked_at,
@@ -227,7 +223,6 @@ def _handle_ok(
     previous_status: SourceState | None,
     evaluation_baseline: RunMetrics | None,
     existing_baseline: RunMetrics | None,
-    registration: SourceRegistration,
     config_changed: bool,
     strict: bool,
     checked_at: str,
@@ -261,14 +256,13 @@ def _handle_ok(
     )
     return _persist_outcome(
         slug,
+        profile=profile,
         store=store,
-        registration=registration,
         previous_status=previous_status,
         existing_baseline=existing_baseline,
         metrics=metrics,
         evaluation=evaluation,
         run=run,
-        response=response,
         config_changed=config_changed,
     )
 
@@ -279,17 +273,17 @@ def _handle_not_modified(
     *,
     store: CanaryStore,
     response: HttpResponse,
+    conditional_headers: Mapping[str, str],
     previous_latest: ProbeRunRow | None,
     previous_status: SourceState | None,
     evaluation_baseline: RunMetrics | None,
     existing_baseline: RunMetrics | None,
-    registration: SourceRegistration,
     config_changed: bool,
     strict: bool,
     checked_at: str,
 ) -> CheckSourceResult:
-    if previous_latest is None:
-        message = "upstream returned HTTP 304 without a previous probe run to carry forward"
+    if not conditional_headers or previous_latest is None:
+        message = "upstream returned HTTP 304 without a conditional request"
         evaluation = evaluate_unavailable(
             error_message=message,
             baseline=evaluation_baseline,
@@ -314,14 +308,13 @@ def _handle_not_modified(
         )
         return _persist_outcome(
             slug,
+            profile=profile,
             store=store,
-            registration=registration,
             previous_status=previous_status,
             existing_baseline=existing_baseline,
             metrics=None,
             evaluation=evaluation,
             run=run,
-            response=response,
             config_changed=config_changed,
         )
 
@@ -353,14 +346,13 @@ def _handle_not_modified(
     )
     return _persist_outcome(
         slug,
+        profile=profile,
         store=store,
-        registration=registration,
         previous_status=previous_status,
         existing_baseline=existing_baseline,
         metrics=carried,
         evaluation=evaluation,
         run=run,
-        response=response,
         config_changed=config_changed,
     )
 
@@ -373,7 +365,6 @@ def _persist_payload_rejected(
     evaluation_baseline: RunMetrics | None,
     existing_baseline: RunMetrics | None,
     previous_status: SourceState | None,
-    registration: SourceRegistration,
     config_changed: bool,
     strict: bool,
     checked_at: str,
@@ -445,26 +436,25 @@ def _persist_payload_rejected(
 
     return _persist_outcome(
         slug,
+        profile=profile,
         store=store,
-        registration=registration,
         previous_status=previous_status,
         existing_baseline=existing_baseline,
         metrics=metrics,
         evaluation=evaluation,
         run=run,
-        response=None,
         config_changed=config_changed,
     )
 
 
 def _persist_transport_unavailable(
     slug: str,
+    profile: SourceProfile,
     *,
     store: CanaryStore,
     evaluation_baseline: RunMetrics | None,
     existing_baseline: RunMetrics | None,
     previous_status: SourceState | None,
-    registration: SourceRegistration,
     config_changed: bool,
     checked_at: str,
     exc: TransportUnavailable,
@@ -494,33 +484,32 @@ def _persist_transport_unavailable(
     )
     return _persist_outcome(
         slug,
+        profile=profile,
         store=store,
-        registration=registration,
         previous_status=previous_status,
         existing_baseline=existing_baseline,
         metrics=None,
         evaluation=evaluation,
         run=run,
-        response=None,
         config_changed=config_changed,
     )
 
 
 def _persist_outcome(
     slug: str,
+    profile: SourceProfile,
     *,
     store: CanaryStore,
-    registration: SourceRegistration,
     previous_status: SourceState | None,
     existing_baseline: RunMetrics | None,
     metrics: RunMetrics | None,
     evaluation: EvaluationResult,
     run: ProbeRunInsert,
-    response: HttpResponse | None,
     config_changed: bool,
 ) -> CheckSourceResult:
     try:
         with store.transaction():
+            registration = store.register_source(slug, profile, now=run.checked_at)
             run_id = store.insert_probe_run(run)
             baseline_run_id = (
                 run_id
@@ -559,8 +548,6 @@ def _persist_outcome(
             status="unavailable",
             exit_code=EXIT_UNAVAILABLE,
             run_id=None,
-            evaluation=evaluation,
-            response=response,
             error_message=_storage_error_message(exc),
             config_changed=config_changed,
         )
@@ -570,22 +557,20 @@ def _persist_outcome(
         status=evaluation.status,
         exit_code=evaluation.exit_code,
         run_id=run_id,
-        evaluation=evaluation,
-        response=response,
         error_message=run.error_message,
         config_changed=config_changed,
     )
 
 
 def _conditional_headers(
-    registration: SourceRegistration,
+    baseline_run_id: int | None,
     previous_latest: ProbeRunRow | None,
     *,
     config_changed: bool,
 ) -> dict[str, str]:
     if config_changed:
         return {}
-    if registration.source.baseline_run_id is None:
+    if baseline_run_id is None:
         return {}
     if previous_latest is None or previous_latest.status not in _CONDITIONAL_STATUSES:
         return {}

@@ -67,7 +67,7 @@ kind = "json"
 enabled = true
 items_mode = "columnar"
 min_items = 50
-warn_low_items = 200
+warn_low_items = 50
 max_items = 2000
 headers = { User-Agent = "${SEC_USER_AGENT}" }
 

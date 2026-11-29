@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
@@ -22,6 +23,9 @@ _DRIFT_TYPES_SQL = (
     "'config_changed', 'skeleton_changed', 'tier_fallback', 'cardinality_warning', "
     "'optional_field_drop', 'no_tier_match', 'cardinality_out_of_bounds', "
     "'schema_validation_failed', 'parse_error', 'transport_unavailable'"
+)
+_ITEM_COUNT_INSENSITIVE_DRIFT_TYPES = frozenset(
+    {"tier_fallback", "optional_field_drop", "schema_validation_failed"}
 )
 
 _SCHEMA_STATEMENTS: tuple[str, ...] = (
@@ -493,12 +497,6 @@ class CanaryStore:
         row = connection.execute(f"{_SELECT_SOURCE} WHERE slug = ?", (slug,)).fetchone()
         return None if row is None else _source_from_row(row)
 
-    def list_sources(self) -> tuple[SourceRow, ...]:
-        """Return every registered source ordered by slug."""
-        connection = self._require_connection()
-        rows = connection.execute(f"{_SELECT_SOURCE} ORDER BY slug").fetchall()
-        return tuple(_source_from_row(row) for row in rows)
-
     # ------------------------------------------------------------------
     # Probe-run persistence
     # ------------------------------------------------------------------
@@ -653,15 +651,6 @@ class CanaryStore:
                 raise StorageError("SQLite did not return an event_id for the inserted drift event")
             return int(event_id)
 
-    def latest_drift_event(self, slug: str) -> DriftEventRow | None:
-        """Return the highest ``event_id`` for ``slug``, or ``None``."""
-        connection = self._require_connection()
-        row = connection.execute(
-            f"{_SELECT_DRIFT_EVENT} WHERE slug = ? ORDER BY event_id DESC LIMIT 1",
-            (slug,),
-        ).fetchone()
-        return None if row is None else _drift_event_from_row(row)
-
     def list_drift_events_for_date(self, date: str) -> tuple[DriftEventRow, ...]:
         """Return every drift event whose ``detected_at`` starts with ``date``."""
         connection = self._require_connection()
@@ -798,8 +787,19 @@ def _drift_signature_matches(
         and latest.current_skeleton_hash == event.current_skeleton_hash
         and _canonical_drift_paths(latest.added_paths) == added_paths
         and _canonical_drift_paths(latest.removed_paths) == removed_paths
-        and latest.details == event.details
+        and _drift_details_match(event.drift_type, latest.details, event.details)
     )
+
+
+def _drift_details_match(drift_type: DriftType, stored: str, incoming: str) -> bool:
+    if drift_type not in _ITEM_COUNT_INSENSITIVE_DRIFT_TYPES:
+        return stored == incoming
+    return _canonical_drift_details(stored) == _canonical_drift_details(incoming)
+
+
+def _canonical_drift_details(details: str) -> str:
+    """Ignore item-count fluctuations when comparing stable-state drift signatures."""
+    return re.sub(r"\bitem_count=\d+\b", "item_count=<count>", details)
 
 
 def _serialize_field_coverage(coverage: Mapping[str, object]) -> str:

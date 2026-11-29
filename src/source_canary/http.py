@@ -9,18 +9,23 @@ in exception messages.
 
 from __future__ import annotations
 
-import ipaddress
 import os
 import re
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import TracebackType
 from typing import Literal, Self
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin
 
 import httpx
 
+from source_canary.boundary import (
+    header_placeholder_variable,
+    is_dotenv_example_placeholder,
+    normalize_host,
+    validate_https_url,
+)
 from source_canary.models import Settings, SourceProfile
 
 MAX_REDIRECTS = 3
@@ -28,9 +33,7 @@ MAX_RETRY_AFTER_SECONDS = 10.0
 
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _RETRYABLE_STATUSES = frozenset({429, 503})
-_HEADER_PLACEHOLDER = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
 _RETRY_AFTER_PATTERN = re.compile(r"^\d+(?:\.\d+)?$")
-_HOST_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _BINARY_MAGIC = (
     b"%PDF-",
     b"PK\x03\x04",
@@ -54,8 +57,8 @@ SleepFunction = Callable[[float], None]
 MonotonicFunction = Callable[[], float]
 
 
-class ProbeError(RuntimeError):
-    """Base class for a probe failure with sanitized response context."""
+class TransportUnavailable(RuntimeError):
+    """The upstream could not be probed at the transport boundary."""
 
     def __init__(
         self,
@@ -73,10 +76,6 @@ class ProbeError(RuntimeError):
         }
         self.elapsed_seconds = elapsed_seconds
         self.response_bytes = response_bytes
-
-
-class TransportUnavailable(ProbeError):
-    """The upstream could not be probed at the transport boundary."""
 
 
 class UnexpectedStatus(TransportUnavailable):
@@ -103,7 +102,7 @@ class ResponseTooLarge(TransportUnavailable):
     """The response exceeded ``settings.max_response_bytes``."""
 
 
-class PayloadRejected(ProbeError):
+class PayloadRejected(TransportUnavailable):
     """A 200 response payload failed boundary validation."""
 
     failure: Literal["parse_error", "transport_unavailable"]
@@ -129,45 +128,14 @@ class PayloadRejected(ProbeError):
 
 
 @dataclass(frozen=True, slots=True)
-class RedirectHop:
-    """A redirect response observed while following a probe.
-
-    ``url`` is the URL that returned the redirect, ``status_code`` is its
-    status, and ``location`` is the fully resolved redirect target.
-    """
-
-    url: str
-    status_code: int
-    location: str
-
-
-@dataclass(frozen=True, slots=True)
 class HttpResponse:
-    """A complete, bounded HTTP response for one probe."""
+    """The evaluated fields of one bounded HTTP response for a probe."""
 
-    requested_url: str
-    final_url: str
     status_code: int
-    headers: Mapping[str, str]
     content: bytes
     elapsed_seconds: float
-    redirects: tuple[RedirectHop, ...]
-
-    @property
-    def not_modified(self) -> bool:
-        return self.status_code == 304
-
-    @property
-    def etag(self) -> str | None:
-        return self.headers.get("etag")
-
-    @property
-    def last_modified(self) -> str | None:
-        return self.headers.get("last-modified")
-
-    @property
-    def content_type(self) -> str | None:
-        return self.headers.get("content-type")
+    etag: str | None
+    last_modified: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -265,17 +233,14 @@ class HttpTransport:
         sleep: SleepFunction = time.sleep,
         monotonic: MonotonicFunction = time.monotonic,
         environ: Mapping[str, str] | None = None,
-        allowed_hosts: Iterable[str] | None = None,
     ) -> None:
         self._settings = settings
         self._sleep = sleep
         self._monotonic = monotonic
         self._environ = dict(os.environ) if environ is None else dict(environ)
-
-        allowlist = {_normalize_allowlist_host(host) for host in settings.allowed_hosts}
-        if allowed_hosts is not None:
-            allowlist.update(_normalize_allowlist_host(host) for host in allowed_hosts)
-        self._allowed_hosts = frozenset(allowlist)
+        self._allowed_hosts = frozenset(
+            _normalize_allowlist_host(host) for host in settings.allowed_hosts
+        )
 
         self._owns_client = client is None
         self._client = (
@@ -320,7 +285,7 @@ class HttpTransport:
         headers = self._build_headers(profile, conditional_headers)
 
         current_url = requested_url
-        redirects: list[RedirectHop] = []
+        redirect_count = 0
         elapsed_seconds = 0.0
         retried = False
         retry_credit = 0.0
@@ -348,8 +313,8 @@ class HttpTransport:
             elapsed_seconds = attempt.elapsed_seconds
 
             if attempt.status_code in _REDIRECT_STATUSES:
-                hop, current_url, host = self._redirect_target(attempt, current_url, redirects)
-                redirects.append(hop)
+                current_url, host = self._redirect_target(attempt, current_url, redirect_count)
+                redirect_count += 1
                 continue
 
             if attempt.status_code in _RETRYABLE_STATUSES:
@@ -389,13 +354,11 @@ class HttpTransport:
                 )
 
             return HttpResponse(
-                requested_url=requested_url,
-                final_url=current_url,
                 status_code=attempt.status_code,
-                headers=attempt.headers,
                 content=attempt.content,
                 elapsed_seconds=attempt.elapsed_seconds,
-                redirects=tuple(redirects),
+                etag=attempt.headers.get("etag"),
+                last_modified=attempt.headers.get("last-modified"),
             )
 
     def _request_once(
@@ -474,8 +437,8 @@ class HttpTransport:
         self,
         attempt: _Attempt,
         current_url: str,
-        redirects: list[RedirectHop],
-    ) -> tuple[RedirectHop, str, str]:
+        redirect_count: int,
+    ) -> tuple[str, str]:
         location = attempt.headers.get("location")
         if not location or not location.strip():
             raise DisallowedRedirect(
@@ -485,7 +448,7 @@ class HttpTransport:
                 elapsed_seconds=attempt.elapsed_seconds,
             )
 
-        if len(redirects) >= MAX_REDIRECTS:
+        if redirect_count >= MAX_REDIRECTS:
             raise DisallowedRedirect(
                 f"redirect limit of {MAX_REDIRECTS} hops exceeded",
                 status_code=attempt.status_code,
@@ -495,7 +458,7 @@ class HttpTransport:
 
         target = urljoin(current_url, location.strip())
         try:
-            target_url, target_host = self._validate_request_url(target)
+            return self._validate_request_url(target)
         except InvalidRequestUrl as exc:
             raise DisallowedRedirect(
                 f"redirect target rejected: {exc}",
@@ -503,13 +466,6 @@ class HttpTransport:
                 headers=attempt.headers,
                 elapsed_seconds=attempt.elapsed_seconds,
             ) from None
-
-        hop = RedirectHop(
-            url=current_url,
-            status_code=attempt.status_code,
-            location=target_url,
-        )
-        return hop, target_url, target_host
 
     def _build_headers(
         self,
@@ -530,16 +486,24 @@ class HttpTransport:
 
         resolved: dict[str, str] = {}
         for name, value in merged.values():
-            placeholder = _HEADER_PLACEHOLDER.fullmatch(value)
-            if placeholder is not None:
-                variable = placeholder.group(1)
+            variable = header_placeholder_variable(value)
+            if variable is not None:
                 replacement = self._environ.get(variable)
                 if replacement is None or not replacement.strip():
                     raise MissingHeaderEnvironment(
                         f"header {name!r} requires environment variable {variable!r}, "
                         "which is unset or empty"
                     )
+                if is_dotenv_example_placeholder(replacement):
+                    raise MissingHeaderEnvironment(
+                        f"header {name!r} requires environment variable {variable!r}, "
+                        "which still contains the .env.example sample placeholder"
+                    )
                 value = replacement
+            elif is_dotenv_example_placeholder(value):
+                raise MissingHeaderEnvironment(
+                    f"header {name!r} still contains the .env.example sample placeholder"
+                )
             resolved[name] = value
         return resolved
 
@@ -555,30 +519,9 @@ class HttpTransport:
 
     def _validate_request_url(self, url: str) -> tuple[str, str]:
         try:
-            parts = urlsplit(url)
+            host = validate_https_url(url, context="request")
         except ValueError as exc:
-            raise InvalidRequestUrl("request URL is not a valid URL") from exc
-
-        if parts.scheme.lower() != "https":
-            raise InvalidRequestUrl("request URL must use https://")
-        if not parts.netloc:
-            raise InvalidRequestUrl("request URL must include a host")
-        if "@" in parts.netloc or parts.username is not None or parts.password is not None:
-            raise InvalidRequestUrl("request URL must not include embedded credentials")
-
-        try:
-            _ = parts.port
-        except ValueError as exc:
-            raise InvalidRequestUrl("request URL has an invalid port") from exc
-
-        raw_host = parts.hostname
-        if not raw_host:
-            raise InvalidRequestUrl("request URL must include a host")
-
-        try:
-            host = _normalize_host(raw_host, reject_private=True)
-        except ValueError as exc:
-            raise InvalidRequestUrl("request URL target is not permitted") from exc
+            raise InvalidRequestUrl(str(exc)) from exc
 
         if host not in self._allowed_hosts:
             raise InvalidRequestUrl("request URL host is not present in the allowlist")
@@ -606,52 +549,9 @@ def _declared_content_length(headers: Mapping[str, str]) -> int | None:
 
 def _normalize_allowlist_host(host: str) -> str:
     try:
-        return _normalize_host(host, reject_private=False)
+        return normalize_host(host, context="allowed_hosts", reject_private=False)
     except ValueError as exc:
         raise ValueError("allowed_hosts contains an invalid hostname") from exc
-
-
-def _normalize_host(host: str, *, reject_private: bool) -> str:
-    candidate = host.strip().rstrip(".").lower()
-    if not candidate:
-        raise ValueError("empty hostname")
-
-    try:
-        address = ipaddress.ip_address(candidate)
-    except ValueError:
-        pass
-    else:
-        if reject_private and _is_forbidden_address(address):
-            raise ValueError("private, loopback, link-local, or unspecified address")
-        return str(address)
-
-    try:
-        ascii_host = candidate.encode("idna").decode("ascii")
-    except UnicodeError as exc:
-        raise ValueError("invalid hostname") from exc
-
-    if len(ascii_host) > 253:
-        raise ValueError("hostname is too long")
-    if any(_HOST_LABEL.fullmatch(label) is None for label in ascii_host.split(".")):
-        raise ValueError("invalid hostname")
-    if reject_private and (ascii_host == "localhost" or ascii_host.endswith(".localhost")):
-        raise ValueError("localhost is not permitted")
-    return ascii_host
-
-
-def _is_forbidden_address(
-    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
-) -> bool:
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
-        return _is_forbidden_address(address.ipv4_mapped)
-    return (
-        address.is_private
-        or address.is_loopback
-        or address.is_link_local
-        or address.is_unspecified
-        or address.is_reserved
-        or address.is_multicast
-    )
 
 
 __all__ = [
@@ -661,8 +561,6 @@ __all__ = [
     "InvalidRequestUrl",
     "MissingHeaderEnvironment",
     "PayloadRejected",
-    "ProbeError",
-    "RedirectHop",
     "ResponseTooLarge",
     "RetryAfterTooLong",
     "TransportUnavailable",

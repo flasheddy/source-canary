@@ -56,6 +56,11 @@ def extract_json(payload: bytes | str, profile: SourceProfile) -> ExtractionResu
             failure="parse_error",
             error_message="invalid JSON: payload is not valid text",
         )
+    except RecursionError:
+        return _failure_result(
+            failure="parse_error",
+            error_message="invalid JSON: nesting depth exceeds the parser limit",
+        )
 
     matched_tier: int | None = None
     item_count = 0
@@ -65,7 +70,15 @@ def extract_json(payload: bytes | str, profile: SourceProfile) -> ExtractionResu
         resolved = _resolve_path(parsed, tier.selector)
 
         if profile.items_mode == "objects":
-            if not isinstance(resolved, list) or not resolved:
+            if not isinstance(resolved, list):
+                if _is_absent_container(resolved):
+                    continue
+                return _failure_result(
+                    failure="schema_validation_failed",
+                    error_message="JSON tier value must be an array of objects",
+                    matched_tier=tier.tier,
+                )
+            if not resolved:
                 continue
 
             matched_tier = tier.tier
@@ -81,7 +94,15 @@ def extract_json(payload: bytes | str, profile: SourceProfile) -> ExtractionResu
             items = cast("tuple[Mapping[str, object], ...]", tuple(raw_items))
             break
 
-        if not isinstance(resolved, Mapping) or not resolved:
+        if not isinstance(resolved, Mapping):
+            if _is_absent_container(resolved):
+                continue
+            return _failure_result(
+                failure="schema_validation_failed",
+                error_message="columnar tier value must be an object of column arrays",
+                matched_tier=tier.tier,
+            )
+        if not resolved:
             continue
 
         matched_tier = tier.tier
@@ -289,6 +310,15 @@ def _is_volatile_class(class_name: str) -> bool:
     return _VOLATILE_CLASS_PATTERN.fullmatch(class_name) is not None or class_name.startswith(
         _VOLATILE_CLASS_PREFIXES
     )
+
+
+def _is_absent_container(value: object) -> bool:
+    """Treat a missing key or an empty list/object as an absent tier candidate."""
+    if value is _MISSING:
+        return True
+    if isinstance(value, (list, dict)):
+        return len(cast("list[object] | dict[str, object]", value)) == 0
+    return False
 
 
 def _resolve_path(value: object, selector: str) -> object:
