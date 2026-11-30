@@ -15,6 +15,7 @@ out/
 *.db
 *.db-wal
 *.db-shm
+*.sqlite*
 
 # Tool caches
 .ruff_cache/
