@@ -11,6 +11,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import NoReturn
 
+from source_canary import package_version
 from source_canary.artifacts import (
     build_changes_feed,
     build_sources_manifest,
@@ -61,7 +62,7 @@ def _build_parser() -> _UsageArgumentParser:
     parser.add_argument(
         "--version",
         action="version",
-        version="source-canary 0.1.0",
+        version=f"source-canary {package_version()}",
     )
     subparsers = parser.add_subparsers(dest="command")
 
@@ -277,7 +278,7 @@ def _run_report(
     try:
         db_path = Path(args.db)
         if db_path.exists():
-            store = CanaryStore.open(db_path)
+            store = CanaryStore.open_readonly(db_path)
 
         if historical:
             latest_runs = {} if store is None else _runs_on_date(store, report_date)
@@ -359,7 +360,7 @@ def _run_list(
     rows: list[dict[str, object]] = []
     try:
         if db_path.exists():
-            store = CanaryStore.open(db_path)
+            store = CanaryStore.open_readonly(db_path)
         for slug in sorted(config.sources):
             profile = config.sources[slug]
             latest = None if store is None else store.get_latest_probe_run(slug)
@@ -461,18 +462,18 @@ def _check_table(batch: CheckBatchResult, store: CanaryStore) -> list[str]:
 
 def _list_table(rows: Sequence[Mapping[str, object]]) -> list[str]:
     table: list[tuple[str, ...]] = [("Slug", "Name", "Enabled", "Kind", "URL", "Tiers", "Latest")]
-    for row in rows:
-        table.append(
-            (
-                str(row["slug"]),
-                str(row["name"]),
-                "yes" if row["enabled"] else "no",
-                str(row["kind"]),
-                str(row["url"]),
-                str(row["tier_count"]),
-                str(row["latest_status"]),
-            )
+    table.extend(
+        (
+            str(row["slug"]),
+            str(row["name"]),
+            "yes" if row["enabled"] else "no",
+            str(row["kind"]),
+            str(row["url"]),
+            str(row["tier_count"]),
+            str(row["latest_status"]),
         )
+        for row in rows
+    )
     return _table(table)
 
 

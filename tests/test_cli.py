@@ -9,12 +9,14 @@ import sys
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import cast
 
 import httpx
 import pytest
 
+import source_canary
 from source_canary.cli import main
 from source_canary.db import CanaryStore
 from source_canary.exit_codes import (
@@ -109,7 +111,7 @@ def _json_ok(fixture: str) -> httpx.Response:
     )
 
 
-def _healthy_handler(request: httpx.Request) -> httpx.Response:
+def _healthy_handler(_request: httpx.Request) -> httpx.Response:
     return _json_ok("fedreg_documents_healthy.json")
 
 
@@ -204,7 +206,17 @@ def test_no_args_exits_success() -> None:
 
 def test_version_exits_success(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["--version"]) == EXIT_SUCCESS
-    assert "source-canary 0.1.0" in capsys.readouterr().out
+    assert capsys.readouterr().out.strip() == f"source-canary {version('source-canary')}"
+
+
+def test_package_version_falls_back_when_distribution_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def missing(_name: str) -> str:
+        raise PackageNotFoundError
+
+    monkeypatch.setattr(source_canary, "version", missing)
+    assert source_canary.package_version() == "0.0.0+unknown"
 
 
 def test_invalid_option_exits_usage() -> None:
@@ -327,6 +339,63 @@ def test_list_with_database_shows_latest_statuses(
     assert "Slug" in captured.out
     assert "Latest" in captured.out
     assert "healthy" in captured.out
+
+
+def test_list_and_report_use_readonly_database_without_modifying_it(
+    tmp_path: Path,
+    make_transport: Callable[..., MockTransportFactory],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config_path = _write_config(tmp_path)
+    db_path = tmp_path / "canary.db"
+    check_out = tmp_path / "check-out"
+    report_out = tmp_path / "report-out"
+
+    assert (
+        main(
+            _check_args(config_path, db_path, check_out, "--source", "alpha"),
+            now=FIXED_NOW,
+            transport_factory=make_transport(_healthy_handler),
+        )
+        == EXIT_SUCCESS
+    )
+    capsys.readouterr()
+
+    connection = sqlite3.connect(db_path)
+    try:
+        connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    finally:
+        connection.close()
+    for suffix in ("-wal", "-shm"):
+        Path(f"{db_path}{suffix}").unlink(missing_ok=True)
+
+    before = db_path.read_bytes()
+    db_path.chmod(0o444)
+
+    assert main(["list", "--config", str(config_path), "--db", str(db_path)]) == EXIT_SUCCESS
+    capsys.readouterr()
+    assert (
+        main(
+            [
+                "report",
+                "--config",
+                str(config_path),
+                "--db",
+                str(db_path),
+                "--out-dir",
+                str(report_out),
+            ],
+            now=LATER_NOW,
+        )
+        == EXIT_SUCCESS
+    )
+    capsys.readouterr()
+
+    assert db_path.read_bytes() == before
+    assert db_path.stat().st_mode & 0o777 == 0o444
+    assert (report_out / "sources.json").is_file()
+    assert (report_out / "changes.json").is_file()
+    assert (report_out / "reports" / f"{REPORT_DATE}.md").is_file()
 
 
 def test_check_initial_healthy_creates_database_and_all_artifacts(
@@ -534,7 +603,7 @@ def test_check_broken_source_exits_contract_error(
     db_path = tmp_path / "canary.db"
     out_dir = tmp_path / "out"
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         return _json_ok("fedreg_documents_broken_schema.json")
 
     code = main(
@@ -602,7 +671,7 @@ def test_check_strict_changed_exits_degraded(
         ]
     )
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         return next(responses)
 
     factory = make_transport(handler)
@@ -935,18 +1004,18 @@ def test_check_out_dir_file_fails_before_creating_database(
 
 
 @pytest.mark.parametrize(
-    ("target", "replacement"),
+    "case",
     [
-        pytest.param('selector = "results"', 'selector = "div["', id="tier"),
-        pytest.param('selector = "title"', 'selector = "h2["', id="field"),
+        pytest.param(('selector = "results"', 'selector = "div["'), id="tier"),
+        pytest.param(('selector = "title"', 'selector = "h2["'), id="field"),
     ],
 )
 def test_validate_rejects_invalid_css_selectors(
     tmp_path: Path,
-    target: str,
-    replacement: str,
+    case: tuple[str, str],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    target, replacement = case
     source = (
         _SOURCE_BLOCK.format(slug="alpha", name="Alpha Documents")
         .replace('kind = "json"', 'kind = "html"')
