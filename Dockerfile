@@ -9,7 +9,7 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_PYTHON_DOWNLOADS=never \
     PYTHONUNBUFFERED=1
 
-COPY pyproject.toml uv.lock .python-version README.md ./
+COPY pyproject.toml uv.lock .python-version README.md LICENSE ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 COPY src ./src
@@ -21,5 +21,7 @@ RUN useradd --create-home --shell /usr/sbin/nologin appuser \
 
 USER appuser
 
-ENTRYPOINT ["uv", "run", "--no-sync", "python", "-m", "source_canary"]
+ENV PATH="/app/.venv/bin:$PATH"
+
+ENTRYPOINT ["source-canary"]
 CMD ["--help"]
