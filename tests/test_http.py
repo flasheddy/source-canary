@@ -179,7 +179,7 @@ def test_fetch_returns_json_payload() -> None:
 
 
 def test_fetch_returns_html_payload() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         return html_response()
 
     with transport_for(handler) as (transport, _, _):
@@ -324,7 +324,7 @@ def test_missing_header_environment_raises(environment: dict[str, str]) -> None:
 def test_retry_after_429_sleeps_and_succeeds() -> None:
     calls: list[int] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         calls.append(1)
         if len(calls) == 1:
             return httpx.Response(429, headers={"retry-after": "2"})
@@ -341,7 +341,7 @@ def test_retry_after_429_sleeps_and_succeeds() -> None:
 def test_retry_after_429_twice_raises() -> None:
     calls: list[int] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         calls.append(1)
         if len(calls) == 1:
             return httpx.Response(429, headers={"retry-after": "1"})
@@ -361,7 +361,7 @@ def test_retry_after_429_twice_raises() -> None:
 def test_retry_after_too_long_raises_without_sleeping() -> None:
     calls: list[int] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         calls.append(1)
         return httpx.Response(503, headers={"retry-after": "11"})
 
@@ -382,7 +382,7 @@ def test_retry_after_too_long_raises_without_sleeping() -> None:
 def test_invalid_retry_after_falls_back_to_min_interval() -> None:
     calls: list[int] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         calls.append(1)
         if len(calls) == 1:
             return httpx.Response(429, headers={"retry-after": "soon"})
@@ -399,7 +399,7 @@ def test_invalid_retry_after_falls_back_to_min_interval() -> None:
 def test_retry_sleep_is_not_doubled_by_rate_limiter() -> None:
     calls: list[int] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         calls.append(1)
         if len(calls) == 1:
             return httpx.Response(429, headers={"retry-after": "2"})
@@ -415,7 +415,7 @@ def test_retry_sleep_is_not_doubled_by_rate_limiter() -> None:
 def test_capped_retry_sleep_is_topped_up_to_min_interval() -> None:
     calls: list[int] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         calls.append(1)
         if len(calls) == 1:
             return httpx.Response(503)
@@ -445,7 +445,7 @@ def test_transient_error_retries_once_and_succeeds(
 ) -> None:
     calls: list[int] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         calls.append(1)
         if len(calls) == 1:
             raise error_type("transient failure")
@@ -462,7 +462,7 @@ def test_transient_error_retries_once_and_succeeds(
 def test_transient_error_twice_raises_transport_unavailable() -> None:
     calls: list[int] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         calls.append(1)
         raise httpx.ConnectTimeout("transient failure")
 
@@ -639,7 +639,7 @@ def test_invalid_initial_url_raises_invalid_request_url(url: str) -> None:
 def test_content_length_above_cap_raises_response_too_large() -> None:
     payload = b'{"data":"' + b"a" * 2_000 + b'"}'
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, headers={"content-type": "application/json"}, content=payload)
 
     settings = make_settings(max_response_bytes=1024)
@@ -657,7 +657,7 @@ def test_content_length_above_cap_raises_response_too_large() -> None:
 
 
 def test_streamed_body_above_cap_raises_response_too_large() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
             headers={"content-type": "application/json"},
@@ -683,7 +683,7 @@ def test_streamed_body_above_cap_raises_response_too_large() -> None:
 def test_same_host_rate_limit_uses_remaining_interval() -> None:
     calls: list[int] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         calls.append(1)
         return json_response()
 
@@ -749,7 +749,7 @@ def test_elapsed_seconds_sums_requests_and_excludes_sleeps() -> None:
 def test_unexpected_status_raises(status_code: int) -> None:
     calls: list[int] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         calls.append(1)
         return httpx.Response(status_code, content=b"nope")
 
@@ -765,7 +765,7 @@ def test_unexpected_status_raises(status_code: int) -> None:
 
 
 def test_response_reads_lowercased_validator_headers() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         return json_response(
             headers={
                 "ETag": '"v1"',
@@ -912,7 +912,7 @@ def test_validate_payload_rejects_empty_body(content: bytes) -> None:
 def test_payload_rejection_carries_response_context() -> None:
     content = b"%PDF-1.7\nsecretpayload"
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, headers={"content-type": "text/plain"}, content=content)
 
     with (
@@ -934,7 +934,7 @@ def test_payload_rejection_carries_response_context() -> None:
 
 
 def test_close_is_idempotent_and_leaves_injected_client_open() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         return json_response()
 
     client = make_client(handler)
@@ -948,7 +948,7 @@ def test_close_is_idempotent_and_leaves_injected_client_open() -> None:
 
 
 def test_context_manager_does_not_close_injected_client() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         return json_response()
 
     client = make_client(handler)

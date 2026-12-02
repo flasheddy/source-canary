@@ -296,7 +296,12 @@ class HttpTransport:
             request_started = self._monotonic()
 
             try:
-                attempt = self._request_once(current_url, headers, profile, elapsed_seconds)
+                attempt = self._request_once(
+                    current_url,
+                    headers,
+                    profile,
+                    elapsed_before=elapsed_seconds,
+                )
             except httpx.TransportError as exc:
                 elapsed_seconds += self._monotonic() - request_started
                 if isinstance(exc, (httpx.TimeoutException, httpx.ConnectError)) and not retried:
@@ -366,6 +371,7 @@ class HttpTransport:
         url: str,
         headers: Mapping[str, str],
         profile: SourceProfile,
+        *,
         elapsed_before: float,
     ) -> _Attempt:
         started = self._monotonic()
