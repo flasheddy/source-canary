@@ -838,7 +838,7 @@ def test_extraction_does_not_enforce_cardinality_bounds(
 def test_extract_json_rejects_non_json_profiles(
     repo_profiles: dict[str, SourceProfile],
 ) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="kind='json'"):
         extract_json(b"{}", repo_profiles["datagov_datasets"])
 
 
@@ -1213,5 +1213,5 @@ def test_html_extraction_does_not_enforce_cardinality_bounds(
 def test_extract_html_rejects_non_html_profiles(
     repo_profiles: dict[str, SourceProfile],
 ) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="kind='html'"):
         extract_html(b"<html></html>", repo_profiles["fedreg_documents"])

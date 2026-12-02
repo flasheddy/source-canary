@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Literal, cast
@@ -39,11 +39,43 @@ class ExtractionResult:
     error_message: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class _JsonMatch:
+    """A non-empty JSON tier selected for field projection."""
+
+    matched_tier: int
+    item_count: int
+    items: tuple[Mapping[str, object], ...]
+
+
 def extract_json(payload: bytes | str, profile: SourceProfile) -> ExtractionResult:
     """Select a JSON tier, project items, validate fields, and hash the skeleton."""
     if profile.kind != "json":
         raise ValueError("extract_json requires a source profile with kind='json'")
 
+    parsed = _parse_json(payload)
+    if isinstance(parsed, ExtractionResult):
+        return parsed
+
+    match = _select_json_tier(parsed, profile)
+    if isinstance(match, ExtractionResult):
+        return match
+
+    field_coverage = _compute_field_coverage(match.items, profile.fields)
+    failing_required = _failing_required_fields(profile, field_coverage, match.item_count)
+    paths = json_skeleton_paths(match.items)
+    return ExtractionResult(
+        matched_tier=match.matched_tier,
+        item_count=match.item_count,
+        field_coverage=field_coverage,
+        skeleton_hash=hash_skeleton_paths(paths),
+        skeleton_paths=paths,
+        failure="schema_validation_failed" if failing_required else None,
+        error_message=_required_field_error(failing_required),
+    )
+
+
+def _parse_json(payload: bytes | str) -> object | ExtractionResult:
     try:
         parsed: object = json.loads(payload)
     except json.JSONDecodeError as exc:
@@ -61,101 +93,93 @@ def extract_json(payload: bytes | str, profile: SourceProfile) -> ExtractionResu
             failure="parse_error",
             error_message="invalid JSON: nesting depth exceeds the parser limit",
         )
+    return parsed
 
-    matched_tier: int | None = None
-    item_count = 0
-    items: tuple[Mapping[str, object], ...] = ()
 
+def _select_json_tier(parsed: object, profile: SourceProfile) -> _JsonMatch | ExtractionResult:
     for tier in profile.tiers:
         resolved = _resolve_path(parsed, tier.selector)
-
-        if profile.items_mode == "objects":
-            if not isinstance(resolved, list):
-                if _is_absent_container(resolved):
-                    continue
-                return _failure_result(
-                    failure="schema_validation_failed",
-                    error_message="JSON tier value must be an array of objects",
-                    matched_tier=tier.tier,
-                )
-            if not resolved:
-                continue
-
-            matched_tier = tier.tier
-            raw_items = cast("list[object]", resolved)
-            item_count = len(raw_items)
-            if any(not isinstance(item, Mapping) for item in raw_items):
-                return _failure_result(
-                    failure="schema_validation_failed",
-                    error_message="JSON tier items must all be objects",
-                    matched_tier=matched_tier,
-                    item_count=item_count,
-                )
-            items = cast("tuple[Mapping[str, object], ...]", tuple(raw_items))
-            break
-
-        if not isinstance(resolved, Mapping):
-            if _is_absent_container(resolved):
-                continue
-            return _failure_result(
-                failure="schema_validation_failed",
-                error_message="columnar tier value must be an object of column arrays",
-                matched_tier=tier.tier,
-            )
-        if not resolved:
-            continue
-
-        matched_tier = tier.tier
-        table = cast("Mapping[str, object]", resolved)
-        if any(not isinstance(values, list) for values in table.values()):
-            return _failure_result(
-                failure="schema_validation_failed",
-                error_message="columnar tier values must all be lists",
-                matched_tier=matched_tier,
-            )
-
-        column_lengths = {len(cast("list[object]", values)) for values in table.values()}
-        if len(column_lengths) != 1:
-            return _failure_result(
-                failure="schema_validation_failed",
-                error_message="columnar tier lists must all have the same length",
-                matched_tier=matched_tier,
-            )
-
-        item_count = column_lengths.pop()
-        columns = cast("Mapping[str, list[object]]", table)
-        items = tuple(
-            {column: values[index] for column, values in columns.items()}
-            for index in range(item_count)
-        )
-        break
-    else:
-        return _failure_result(
-            failure="no_tier_match",
-            error_message="no tier selector matched a non-empty container",
-        )
-
-    field_coverage = _compute_field_coverage(items, profile.fields)
-    failing_required = [
-        f"{field.name}={field_coverage[field.name]:.2f}"
-        for field in profile.fields
-        if item_count > 0 and field.required and field_coverage[field.name] < 1.0
-    ]
-
-    paths = json_skeleton_paths(items)
-    return ExtractionResult(
-        matched_tier=matched_tier,
-        item_count=item_count,
-        field_coverage=field_coverage,
-        skeleton_hash=hash_skeleton_paths(paths),
-        skeleton_paths=paths,
-        failure="schema_validation_failed" if failing_required else None,
-        error_message=(
-            f"required field coverage below 1.0: {', '.join(failing_required)}"
-            if failing_required
-            else None
-        ),
+        outcome = _match_json_tier(resolved, tier.tier, profile.items_mode)
+        if outcome is not None:
+            return outcome
+    return _failure_result(
+        failure="no_tier_match",
+        error_message="no tier selector matched a non-empty container",
     )
+
+
+def _match_json_tier(
+    resolved: object,
+    tier: int,
+    items_mode: Literal["objects", "columnar"],
+) -> _JsonMatch | ExtractionResult | None:
+    if items_mode == "objects":
+        return _match_object_tier(resolved, tier)
+    return _match_columnar_tier(resolved, tier)
+
+
+def _match_object_tier(resolved: object, tier: int) -> _JsonMatch | ExtractionResult | None:
+    if not isinstance(resolved, list):
+        if _is_absent_container(resolved):
+            return None
+        return _failure_result(
+            failure="schema_validation_failed",
+            error_message="JSON tier value must be an array of objects",
+            matched_tier=tier,
+        )
+    if not resolved:
+        return None
+
+    raw_items = cast("list[object]", resolved)
+    item_count = len(raw_items)
+    if any(not isinstance(item, Mapping) for item in raw_items):
+        return _failure_result(
+            failure="schema_validation_failed",
+            error_message="JSON tier items must all be objects",
+            matched_tier=tier,
+            item_count=item_count,
+        )
+    return _JsonMatch(
+        matched_tier=tier,
+        item_count=item_count,
+        items=cast("tuple[Mapping[str, object], ...]", tuple(raw_items)),
+    )
+
+
+def _match_columnar_tier(resolved: object, tier: int) -> _JsonMatch | ExtractionResult | None:
+    if not isinstance(resolved, Mapping):
+        if _is_absent_container(resolved):
+            return None
+        return _failure_result(
+            failure="schema_validation_failed",
+            error_message="columnar tier value must be an object of column arrays",
+            matched_tier=tier,
+        )
+    if not resolved:
+        return None
+
+    table = cast("Mapping[str, object]", resolved)
+    if any(not isinstance(values, list) for values in table.values()):
+        return _failure_result(
+            failure="schema_validation_failed",
+            error_message="columnar tier values must all be lists",
+            matched_tier=tier,
+        )
+
+    column_lengths = {len(cast("list[object]", values)) for values in table.values()}
+    if len(column_lengths) != 1:
+        return _failure_result(
+            failure="schema_validation_failed",
+            error_message="columnar tier lists must all have the same length",
+            matched_tier=tier,
+        )
+
+    item_count = column_lengths.pop()
+    columns = cast("Mapping[str, list[object]]", table)
+    items = tuple(
+        {column: values[index] for column, values in columns.items()} for index in range(item_count)
+    )
+    return _JsonMatch(matched_tier=tier, item_count=item_count, items=items)
 
 
 def extract_html(payload: bytes | str, profile: SourceProfile) -> ExtractionResult:
@@ -210,11 +234,7 @@ def extract_html(payload: bytes | str, profile: SourceProfile) -> ExtractionResu
         rows.append(row)
 
     field_coverage = _compute_coverage_from_rows(rows, profile.fields, item_count)
-    failing_required = [
-        f"{field.name}={field_coverage[field.name]:.2f}"
-        for field in profile.fields
-        if item_count > 0 and field.required and field_coverage[field.name] < 1.0
-    ]
+    failing_required = _failing_required_fields(profile, field_coverage, item_count)
     paths = tuple(sorted(tokens))
     return ExtractionResult(
         matched_tier=matched_tier,
@@ -223,12 +243,26 @@ def extract_html(payload: bytes | str, profile: SourceProfile) -> ExtractionResu
         skeleton_hash=hash_skeleton_paths(paths),
         skeleton_paths=paths,
         failure="schema_validation_failed" if failing_required else None,
-        error_message=(
-            f"required field coverage below 1.0: {', '.join(failing_required)}"
-            if failing_required
-            else None
-        ),
+        error_message=_required_field_error(failing_required),
     )
+
+
+def _failing_required_fields(
+    profile: SourceProfile,
+    coverage: Mapping[str, float],
+    item_count: int,
+) -> list[str]:
+    return [
+        f"{field.name}={coverage[field.name]:.2f}"
+        for field in profile.fields
+        if item_count > 0 and field.required and coverage[field.name] < 1.0
+    ]
+
+
+def _required_field_error(failing_required: Sequence[str]) -> str | None:
+    if not failing_required:
+        return None
+    return f"required field coverage below 1.0: {', '.join(failing_required)}"
 
 
 def _allowed_structural_attributes(fields: Sequence[FieldSpec]) -> frozenset[str]:
@@ -366,48 +400,68 @@ def _field_value_is_valid(
 ) -> bool:
     if value is _MISSING:
         return False
+    validator = _FIELD_TYPE_VALIDATORS.get(field.field_type)
+    return validator is not None and validator(value, pattern)
 
-    if field.field_type == "string":
-        if not isinstance(value, str):
-            return False
-        text = value.strip()
-        return bool(text) and _pattern_matches(pattern, text)
 
-    if field.field_type == "regex":
-        if not isinstance(value, str) or not value:
-            return False
-        return pattern is not None and pattern.search(value) is not None
+def _string_value_is_valid(value: object, pattern: re.Pattern[str] | None) -> bool:
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    return bool(text) and _pattern_matches(pattern, text)
 
-    if field.field_type == "int":
-        return isinstance(value, int) and not isinstance(value, bool)
 
-    if field.field_type == "float":
-        return isinstance(value, (int, float)) and not isinstance(value, bool)
+def _regex_value_is_valid(value: object, pattern: re.Pattern[str] | None) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    return pattern is not None and pattern.search(value) is not None
 
-    if field.field_type == "bool":
-        return isinstance(value, bool)
 
-    if field.field_type == "url":
-        if not isinstance(value, str):
-            return False
-        try:
-            parts = urlsplit(value)
-        except ValueError:
-            return False
-        if parts.scheme.lower() not in {"http", "https"} or not parts.netloc:
-            return False
-        return _pattern_matches(pattern, value)
+def _int_value_is_valid(value: object, _pattern: re.Pattern[str] | None) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
 
-    if field.field_type == "iso_date":
-        if not isinstance(value, str) or _ISO_DATE_PATTERN.fullmatch(value) is None:
-            return False
-        try:
-            date.fromisoformat(value)
-        except ValueError:
-            return False
-        return _pattern_matches(pattern, value)
 
-    return False
+def _float_value_is_valid(value: object, _pattern: re.Pattern[str] | None) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _bool_value_is_valid(value: object, _pattern: re.Pattern[str] | None) -> bool:
+    return isinstance(value, bool)
+
+
+def _url_value_is_valid(value: object, pattern: re.Pattern[str] | None) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return False
+    if parts.scheme.lower() not in {"http", "https"} or not parts.netloc:
+        return False
+    return _pattern_matches(pattern, value)
+
+
+def _iso_date_value_is_valid(value: object, pattern: re.Pattern[str] | None) -> bool:
+    if not isinstance(value, str) or _ISO_DATE_PATTERN.fullmatch(value) is None:
+        return False
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return False
+    return _pattern_matches(pattern, value)
+
+
+type _ValueValidator = Callable[[object, re.Pattern[str] | None], bool]
+
+_FIELD_TYPE_VALIDATORS: Mapping[str, _ValueValidator] = {
+    "string": _string_value_is_valid,
+    "regex": _regex_value_is_valid,
+    "int": _int_value_is_valid,
+    "float": _float_value_is_valid,
+    "bool": _bool_value_is_valid,
+    "url": _url_value_is_valid,
+    "iso_date": _iso_date_value_is_valid,
+}
 
 
 def _pattern_matches(pattern: re.Pattern[str] | None, value: str) -> bool:
@@ -457,32 +511,62 @@ def _walk(path: str, value: object, *, depth: int, tokens: set[tuple[str, str]])
     if depth > MAX_SKELETON_DEPTH:
         return
 
-    if isinstance(value, bool):
-        tokens.add((path, "bool"))
-    elif isinstance(value, int):
-        tokens.add((path, "int"))
-    elif isinstance(value, float):
-        tokens.add((path, "float"))
-    elif isinstance(value, str):
-        tokens.add((path, "str"))
-    elif value is None:
+    if value is None:
         tokens.add((path, "null"))
-    elif isinstance(value, Mapping):
-        mapping = cast("Mapping[str, object]", value)
-        if not mapping:
-            tokens.add((path, "object"))
-            return
-        for key, nested in mapping.items():
-            _walk(f"{path}.{key}", nested, depth=depth + 1, tokens=tokens)
-    elif isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
-        sequence = cast("Sequence[object]", value)
-        if not sequence:
-            tokens.add((path, "list"))
-            return
-        for element in sequence:
-            _walk(f"{path}[]", element, depth=depth + 1, tokens=tokens)
-    else:
-        raise TypeError(f"unsupported JSON value at {path!r}: {type(value).__name__}")
+        return
+
+    scalar_type = _json_scalar_type(value)
+    if scalar_type is not None:
+        tokens.add((path, scalar_type))
+        return
+
+    if isinstance(value, Mapping):
+        _walk_mapping(path, cast("Mapping[str, object]", value), depth=depth, tokens=tokens)
+        return
+    if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
+        _walk_sequence(path, cast("Sequence[object]", value), depth=depth, tokens=tokens)
+        return
+    raise TypeError(f"unsupported JSON value at {path!r}: {type(value).__name__}")
+
+
+def _json_scalar_type(value: object) -> str | None:
+    if isinstance(value, bool):
+        return "bool"
+    if isinstance(value, int):
+        return "int"
+    if isinstance(value, float):
+        return "float"
+    if isinstance(value, str):
+        return "str"
+    return None
+
+
+def _walk_mapping(
+    path: str,
+    mapping: Mapping[str, object],
+    *,
+    depth: int,
+    tokens: set[tuple[str, str]],
+) -> None:
+    if not mapping:
+        tokens.add((path, "object"))
+        return
+    for key, nested in mapping.items():
+        _walk(f"{path}.{key}", nested, depth=depth + 1, tokens=tokens)
+
+
+def _walk_sequence(
+    path: str,
+    sequence: Sequence[object],
+    *,
+    depth: int,
+    tokens: set[tuple[str, str]],
+) -> None:
+    if not sequence:
+        tokens.add((path, "list"))
+        return
+    for element in sequence:
+        _walk(f"{path}[]", element, depth=depth + 1, tokens=tokens)
 
 
 def _render_tokens(tokens: set[tuple[str, str]]) -> tuple[str, ...]:
