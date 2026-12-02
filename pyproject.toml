@@ -3,7 +3,8 @@ name = "source-canary"
 version = "0.1.0"
 description = "Extraction contract observability CLI for public HTML and JSON sources."
 readme = "README.md"
-requires-python = ">=3.12"
+license = { file = "LICENSE" }
+requires-python = ">=3.13"
 dependencies = [
     "httpx>=0.28.1",
     "pydantic>=2.8.0",
@@ -29,16 +30,49 @@ packages = ["src/source_canary"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py312"
+target-version = "py313"
 extend-exclude = ["proposal", "out"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+preview = true
+explicit-preview-rules = true
+select = [
+    "E",
+    "F",
+    "W",
+    "I",
+    "UP",
+    "B",
+    "BLE",
+    "C4",
+    "C90",
+    "DTZ",
+    "PERF",
+    "PIE",
+    "PLR0917",
+    "PLR1702",
+    "PT",
+    "PTH",
+    "SIM",
+    "RUF",
+]
+
+[tool.ruff.lint.pylint]
+max-nested-blocks = 4
+max-positional-args = 3
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
 
 [tool.basedpyright]
 typeCheckingMode = "strict"
-pythonVersion = "3.12"
+pythonVersion = "3.13"
+failOnWarnings = true
+enableTypeIgnoreComments = false
 include = ["src", "tests"]
+reportUnusedParameter = "warning"
+reportUnreachable = "warning"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = ["--strict-markers", "--strict-config"]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 import pytest
@@ -154,12 +155,15 @@ def _tier(tier: int = 1, selector: str = "results") -> TierSpec:
     return TierSpec(tier=tier, selector=selector, description=f"tier {tier}")
 
 
+type _FieldType = Literal["string", "int", "float", "bool", "url", "iso_date", "regex"]
+
+
 def _field(
     *,
     name: str = "title",
     selector: str = "title",
     attr: str | None = None,
-    field_type: str = "string",
+    field_type: _FieldType = "string",
     pattern: str | None = None,
     required: bool = True,
 ) -> FieldSpec:
@@ -167,7 +171,7 @@ def _field(
         name=name,
         selector=selector,
         attr=attr,
-        field_type=field_type,  # type: ignore[arg-type]
+        field_type=field_type,
         pattern=pattern,
         required=required,
     )
@@ -235,7 +239,7 @@ def test_resolve_batch_exit(codes: Iterable[int], expected: int) -> None:
 
 @pytest.mark.parametrize("code", [2, 4, 5, 42, 65, 70, 100, -1])
 def test_resolve_batch_exit_rejects_unknown_codes(code: int) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="unknown exit code"):
         resolve_batch_exit([EXIT_SUCCESS, code])
 
 
@@ -622,18 +626,17 @@ def test_tier_numbers_must_be_contiguous(tmp_path: Path, tiers: tuple[int, ...])
 
 
 @pytest.mark.parametrize(
-    ("min_items", "warn_low_items", "max_items"),
+    "bounds",
     [
-        pytest.param(0, 0, 10, id="min-below-one"),
-        pytest.param(-1, 0, 10, id="min-negative"),
-        pytest.param(1, 0, 10, id="warn-below-min"),
-        pytest.param(1, 5, 4, id="max-below-warn"),
-        pytest.param(5, 4, 10, id="warn-below-min-larger"),
+        pytest.param((0, 0, 10), id="min-below-one"),
+        pytest.param((-1, 0, 10), id="min-negative"),
+        pytest.param((1, 0, 10), id="warn-below-min"),
+        pytest.param((1, 5, 4), id="max-below-warn"),
+        pytest.param((5, 4, 10), id="warn-below-min-larger"),
     ],
 )
-def test_cardinality_bounds_must_be_ordered(
-    tmp_path: Path, min_items: int, warn_low_items: int, max_items: int
-) -> None:
+def test_cardinality_bounds_must_be_ordered(tmp_path: Path, bounds: tuple[int, int, int]) -> None:
+    min_items, warn_low_items, max_items = bounds
     path = _write_config(
         tmp_path,
         _config_text(
