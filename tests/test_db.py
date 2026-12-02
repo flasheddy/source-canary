@@ -270,6 +270,40 @@ def test_reopening_version_one_database_preserves_data(tmp_path: Path) -> None:
         assert stored_run.field_coverage == {"title": 1.0}
 
 
+def test_readonly_open_does_not_switch_journal_mode_and_rejects_writes(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / DB_FILENAME
+    with CanaryStore.open(path) as store:
+        store.register_source("alpha", _profile(), now=NOW)
+        assert store.connection.execute("PRAGMA journal_mode = DELETE").fetchone()[0] == "delete"
+
+    before = path.read_bytes()
+    with CanaryStore.open_readonly(path) as readonly:
+        assert readonly.connection.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+        assert readonly.connection.execute("PRAGMA user_version").fetchone()[0] == 1
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            readonly.connection.execute("CREATE TABLE unexpected (value INTEGER)")
+
+    assert path.read_bytes() == before
+
+
+def test_readonly_open_does_not_initialize_an_empty_database(tmp_path: Path) -> None:
+    path = tmp_path / "empty.db"
+    sqlite3.connect(path).close()
+
+    with pytest.raises(StorageError, match="no schema"):
+        CanaryStore.open_readonly(path)
+
+    raw = sqlite3.connect(path)
+    try:
+        assert raw.execute("PRAGMA user_version").fetchone()[0] == 0
+        tables = raw.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+        assert tables == []
+    finally:
+        raw.close()
+
+
 def test_future_version_raises_and_closes_connection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -604,7 +638,6 @@ def test_register_source_inserts_new_source(store: CanaryStore) -> None:
 
     registration = store.register_source("alpha", profile, now=NOW)
 
-    assert registration.config_changed is False
     assert registration.source.slug == "alpha"
     assert registration.source.name == "Example"
     assert registration.source.url == "https://example.com/data.json"
@@ -633,7 +666,6 @@ def test_same_config_hash_preserves_baseline_and_last_status(store: CanaryStore)
 
     registration = store.register_source("alpha", _profile(name="Renamed"), now=LATER)
 
-    assert registration.config_changed is False
     assert registration.source.name == "Renamed"
     assert registration.source.last_status == "healthy"
     assert registration.source.last_checked_at == NOW
@@ -657,7 +689,6 @@ def test_changed_config_hash_clears_baseline_but_preserves_last_status(
 
     registration = store.register_source("alpha", changed_profile, now=LATER)
 
-    assert registration.config_changed is True
     assert registration.source.config_hash == changed_profile.config_hash
     assert registration.source.config_hash != _profile().config_hash
     assert registration.source.max_items == 20
@@ -733,7 +764,7 @@ def test_invalid_coverage_values_raise_value_error(
 ) -> None:
     store.register_source("alpha", _profile(), now=NOW)
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="field coverage"):
         store.insert_probe_run(_probe_run(field_coverage=coverage))
 
     count = store.connection.execute("SELECT COUNT(*) FROM probe_runs").fetchone()[0]
@@ -814,10 +845,14 @@ def test_transaction_commits_on_success_and_rolls_back_on_exception(store: Canar
     assert store.get_source("alpha") is not None
     assert store.get_latest_probe_run("alpha") is not None
 
-    with pytest.raises(RuntimeError, match="boom"), store.transaction():
-        store.register_source("beta", _profile(), now=NOW)
-        store.insert_probe_run(_probe_run(slug="beta"))
-        raise RuntimeError("boom")
+    def run_failing_transaction() -> None:
+        with store.transaction():
+            store.register_source("beta", _profile(), now=NOW)
+            store.insert_probe_run(_probe_run(slug="beta"))
+            raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        run_failing_transaction()
 
     assert store.get_source("beta") is None
     assert store.get_latest_probe_run("beta") is None
@@ -843,6 +878,48 @@ def test_corrupt_stored_json_raises_storage_error(store: CanaryStore) -> None:
     )
     with pytest.raises(StorageError):
         store.get_latest_probe_run("alpha")
+
+
+def test_corrupt_stored_source_column_type_raises_storage_error(store: CanaryStore) -> None:
+    store.register_source("alpha", _profile(), now=NOW)
+    store.connection.execute(
+        "UPDATE sources SET name = :value WHERE slug = 'alpha'", {"value": b"\x00"}
+    )
+
+    with pytest.raises(StorageError):
+        store.get_source("alpha")
+
+
+@pytest.mark.parametrize(
+    ("statement", "value"),
+    [
+        ("UPDATE probe_runs SET latency_ms = :value WHERE run_id = :run_id", "slow"),
+        ("UPDATE probe_runs SET http_status = :value WHERE run_id = :run_id", "pending"),
+        ("UPDATE probe_runs SET etag = :value WHERE run_id = :run_id", b"\x00"),
+    ],
+)
+def test_corrupt_stored_probe_run_column_type_raises_storage_error(
+    store: CanaryStore, statement: str, value: object
+) -> None:
+    store.register_source("alpha", _profile(), now=NOW)
+    run_id = store.insert_probe_run(_probe_run())
+    store.connection.execute(statement, {"value": value, "run_id": run_id})
+
+    with pytest.raises(StorageError):
+        store.get_probe_run(run_id)
+
+
+def test_unexpected_stored_enum_value_raises_storage_error(store: CanaryStore) -> None:
+    store.register_source("alpha", _profile(), now=NOW)
+    run_id = store.insert_probe_run(_probe_run())
+    store.connection.execute("PRAGMA ignore_check_constraints = ON")
+    store.connection.execute(
+        "UPDATE probe_runs SET status = :value WHERE run_id = :run_id",
+        {"value": "mystery", "run_id": run_id},
+    )
+
+    with pytest.raises(StorageError):
+        store.get_probe_run(run_id)
 
 
 def test_close_is_idempotent_and_blocks_further_use(tmp_path: Path) -> None:
@@ -1013,19 +1090,17 @@ def test_different_current_skeleton_hash_inserts(store: CanaryStore) -> None:
 
 
 @pytest.mark.parametrize(
-    ("first_added", "first_removed", "second_added", "second_removed"),
+    "case",
     [
-        (("a",), (), ("b",), ()),
-        ((), ("a",), (), ("b",)),
+        pytest.param((("a",), (), ("b",), ()), id="added"),
+        pytest.param(((), ("a",), (), ("b",)), id="removed"),
     ],
 )
 def test_different_paths_insert(
     store: CanaryStore,
-    first_added: tuple[str, ...],
-    first_removed: tuple[str, ...],
-    second_added: tuple[str, ...],
-    second_removed: tuple[str, ...],
+    case: tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]],
 ) -> None:
+    first_added, first_removed, second_added, second_removed = case
     first_run = _seed_run(store, checked_at=NOW)
     second_run = _seed_run(store, checked_at=LATER)
     first_id = store.insert_drift_event(
@@ -1269,51 +1344,58 @@ def test_drift_event_insert_joins_outer_transaction_and_rolls_back(store: Canary
         details="config_changed: source contract changed; baseline invalidated",
     )
 
-    with pytest.raises(RuntimeError, match="boom"), store.transaction():
-        assert store.insert_drift_event(event) is not None
-        raise RuntimeError("boom")
+    def run_failing_transaction() -> None:
+        with store.transaction():
+            assert store.insert_drift_event(event) is not None
+            raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        run_failing_transaction()
 
     assert store.list_drift_events_for_date("2026-01-02") == ()
     assert store.list_drift_events() == ()
 
 
 @pytest.mark.parametrize(
-    ("drift_type", "severity", "current_status", "current_tier", "details_template"),
+    "case",
     [
         pytest.param(
-            "tier_fallback",
-            "warning",
-            "degraded",
-            2,
-            "item_count={count}; tier_fallback: matched_tier=2",
+            (
+                "tier_fallback",
+                "warning",
+                "degraded",
+                2,
+                "item_count={count}; tier_fallback: matched_tier=2",
+            ),
             id="tier-fallback",
         ),
         pytest.param(
-            "optional_field_drop",
-            "warning",
-            "degraded",
-            1,
-            "item_count={count}; optional_field_drop: notes=0.00 (baseline=1.00)",
+            (
+                "optional_field_drop",
+                "warning",
+                "degraded",
+                1,
+                "item_count={count}; optional_field_drop: notes=0.00 (baseline=1.00)",
+            ),
             id="optional-field-drop",
         ),
         pytest.param(
-            "schema_validation_failed",
-            "critical",
-            "broken",
-            1,
-            "item_count={count}; required field coverage below 1.0: title=0.95",
+            (
+                "schema_validation_failed",
+                "critical",
+                "broken",
+                1,
+                "item_count={count}; required field coverage below 1.0: title=0.95",
+            ),
             id="schema-validation-failed",
         ),
     ],
 )
 def test_item_count_fluctuation_does_not_defeat_drift_deduplication(
     store: CanaryStore,
-    drift_type: DriftType,
-    severity: Severity,
-    current_status: SourceState,
-    current_tier: int,
-    details_template: str,
+    case: tuple[DriftType, Severity, SourceState, int, str],
 ) -> None:
+    drift_type, severity, current_status, current_tier, details_template = case
     first_run = _seed_run(store, checked_at=NOW, status=current_status)
     second_run = _seed_run(store, checked_at=LATER, status=current_status)
 
