@@ -229,7 +229,7 @@ def render_report(
         "",
         f"- Report Date: {report_date}",
         f"- Generated At: {generated_at}",
-        f"- Overall Status: {_overall_status(summary)}",
+        f"- Overall Status: {_overall_status(manifest)}",
         f"- Total Sources: {summary.get('total', 0)}",
         f"- healthy: {summary.get('healthy', 0)}",
         f"- changed: {summary.get('changed', 0)}",
@@ -423,10 +423,18 @@ def _event_selector(entry: SourceManifestEntry | None, tier: int | None) -> str 
     return None
 
 
-def _overall_status(summary: Mapping[str, int]) -> str:
-    if any(summary.get(key, 0) for key in ("broken", "unavailable", "unprobed")):
+def _overall_status(manifest: SourcesManifest) -> str:
+    enabled = [entry for entry in manifest.sources if entry.enabled]
+    if any(entry.last_state is None for entry in enabled):
         return "blocked"
-    if summary.get("degraded", 0):
+    if any(
+        entry.last_state is not None and entry.last_state.status in ("broken", "unavailable")
+        for entry in enabled
+    ):
+        return "blocked"
+    if any(
+        entry.last_state is not None and entry.last_state.status == "degraded" for entry in enabled
+    ):
         return "caution"
     return "ok"
 
@@ -476,14 +484,21 @@ def _atomic_write(target: Path, content: str) -> Path:
             temporary_path = Path(temporary.name)
             temporary.write(content)
             temporary.flush()
-        assert temporary_path is not None
-        os.replace(temporary_path, target)
+            os.fsync(temporary.fileno())
+        _require_temporary_path(temporary_path).replace(target)
     except BaseException:
         if temporary_path is not None:
             with suppress(OSError):
                 temporary_path.unlink(missing_ok=True)
         raise
     return target
+
+
+def _require_temporary_path(path: Path | None) -> Path:
+    """Return the initialized temporary path or fail the atomic-write contract."""
+    if path is None:
+        raise RuntimeError("temporary file path was not initialized before replace")
+    return path
 
 
 __all__ = [

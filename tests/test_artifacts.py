@@ -33,6 +33,7 @@ HEALTH_HEADER = (
 def _profile(
     name: str,
     *,
+    enabled: bool = True,
     tiers: tuple[TierSpec, ...] | None = None,
     fields: tuple[FieldSpec, ...] | None = None,
 ) -> SourceProfile:
@@ -40,7 +41,7 @@ def _profile(
         name=name,
         url=f"https://example.com/{name}",
         kind="json",
-        enabled=True,
+        enabled=enabled,
         items_mode="objects",
         min_items=2,
         warn_low_items=5,
@@ -179,6 +180,36 @@ def test_unprobed_source_has_null_last_state_and_blocked_readiness() -> None:
     assert entry.last_state is None
     assert entry.preflight_readiness == "blocked"
     assert manifest.summary["unprobed"] == 1
+
+
+def test_disabled_unprobed_source_does_not_block_overall_status() -> None:
+    config = CanaryConfig(
+        settings=Settings(user_agent="source-canary-test/1.0", allowed_hosts=("example.com",)),
+        sources={
+            "alpha": _profile("alpha"),
+            "beta": _profile("beta", enabled=False),
+        },
+    )
+    manifest = build_sources_manifest(
+        config,
+        {"alpha": _run("alpha")},
+        {},
+        generated_at=GENERATED_AT,
+    )
+
+    markdown = render_report(
+        manifest,
+        [],
+        report_date=REPORT_DATE,
+        generated_at=GENERATED_AT,
+    )
+
+    assert "- Overall Status: ok" in markdown
+    assert manifest.summary["unprobed"] == 1
+    disabled = next(entry for entry in manifest.sources if entry.slug == "beta")
+    assert disabled.enabled is False
+    assert disabled.last_state is None
+    assert disabled.preflight_readiness == "blocked"
 
 
 @pytest.mark.parametrize(
@@ -405,13 +436,34 @@ def test_atomic_writer_cleans_up_temporary_file_on_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    target = out_dir / "sources.json"
+    target.write_text("original\n", encoding="utf-8")
 
-    def fail_replace(source: object, destination: object) -> None:
+    def fail_replace(_source: object, _destination: object) -> None:
         raise OSError("replace failed")
 
     monkeypatch.setattr(artifacts.os, "replace", fail_replace)
 
     with pytest.raises(OSError, match="replace failed"):
+        write_sources_json(_simple_manifest(), out_dir)
+
+    assert target.read_text(encoding="utf-8") == "original\n"
+    assert [path.name for path in out_dir.iterdir()] == [target.name]
+
+
+def test_atomic_writer_cleans_up_temporary_file_on_base_exception(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out_dir = tmp_path / "out"
+
+    def interrupt_replace(_source: object, _destination: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(artifacts.os, "replace", interrupt_replace)
+
+    with pytest.raises(KeyboardInterrupt):
         write_sources_json(_simple_manifest(), out_dir)
 
     assert list(out_dir.iterdir()) == []
