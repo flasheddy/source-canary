@@ -10,6 +10,7 @@ HEADER_PLACEHOLDER = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
 DOTENV_EXAMPLE_PLACEHOLDER = "SampleCompanyName AdminContact@<sample company domain>.com"
 
 _HOST_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_PRIVATE_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa")
 
 
 def header_placeholder_variable(value: str) -> str | None:
@@ -24,7 +25,12 @@ def is_dotenv_example_placeholder(value: str) -> bool:
 
 
 def normalize_host(host: str, *, context: str, reject_private: bool = True) -> str:
-    """Normalize and validate an ASCII/IDNA hostname or IP address."""
+    """Normalize and validate an ASCII/IDNA hostname or IP address.
+
+    IDN hostnames are converted to their ASCII-compatible (punycode) form. Both
+    ASCII alphabetic TLDs (``example.com``) and punycode TLDs
+    (``example.xn--fiqs8s``) are accepted.
+    """
     candidate = host.strip().rstrip(".").lower()
     if not candidate:
         raise ValueError(f"{context} contains an empty hostname")
@@ -49,8 +55,11 @@ def normalize_host(host: str, *, context: str, reject_private: bool = True) -> s
         raise ValueError(f"{context} contains a hostname that is too long")
     if any(_HOST_LABEL.fullmatch(label) is None for label in ascii_host.split(".")):
         raise ValueError(f"{context} contains an invalid hostname")
-    if reject_private and (ascii_host == "localhost" or ascii_host.endswith(".localhost")):
-        raise ValueError(f"{context} must not target localhost")
+    labels = ascii_host.split(".")
+    if len(labels) < 2 or not _is_valid_tld(labels[-1]):
+        raise ValueError(f"{context} contains an invalid hostname")
+    if reject_private and (ascii_host == "localhost" or ascii_host.endswith(_PRIVATE_SUFFIXES)):
+        raise ValueError(f"{context} must not target a private hostname")
     return ascii_host
 
 
@@ -69,14 +78,29 @@ def validate_https_url(url: str, *, context: str) -> str:
         raise ValueError(f"{context} URL must not include embedded credentials")
 
     try:
-        _ = parts.port
+        port = parts.port
     except ValueError as exc:
         raise ValueError(f"{context} URL has an invalid port") from exc
+    if port == 0:
+        raise ValueError(f"{context} URL has an invalid port")
 
     host = parts.hostname
     if not host:
         raise ValueError(f"{context} URL must include a host")
     return normalize_host(host, context=context)
+
+
+def _is_valid_tld(label: str) -> bool:
+    """Accept ASCII alphabetic TLDs and ASCII-compatible IDN (punycode) TLDs."""
+    if label.isalpha():
+        return True
+    if not label.startswith("xn--"):
+        return False
+    try:
+        label.encode("ascii").decode("idna")
+    except UnicodeError:
+        return False
+    return True
 
 
 def _is_forbidden_address(
