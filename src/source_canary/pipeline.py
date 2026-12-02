@@ -66,6 +66,18 @@ class CheckBatchResult:
     checked_at: str
 
 
+@dataclass(frozen=True, slots=True)
+class _ProbeContext:
+    """Per-source state read once, before the transport call."""
+
+    existing_baseline: RunMetrics | None
+    previous_latest: ProbeRunRow | None
+    previous_status: SourceState | None
+    config_changed: bool
+    evaluation_baseline: RunMetrics | None
+    conditional_headers: Mapping[str, str]
+
+
 def run_check(
     config: CanaryConfig,
     *,
@@ -92,7 +104,7 @@ def run_check(
                 strict=strict,
                 checked_at=checked_at,
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - isolate unexpected per-source failures
             result = CheckSourceResult(
                 slug=slug,
                 status="unavailable",
@@ -129,6 +141,32 @@ def _select_slugs(
     return tuple(sorted(set(selected_slugs)))
 
 
+def _load_probe_context(
+    store: CanaryStore,
+    slug: str,
+    profile: SourceProfile,
+) -> _ProbeContext:
+    existing_source = store.get_source(slug)
+    baseline_run_id = None if existing_source is None else existing_source.baseline_run_id
+    existing_baseline = _load_metrics(store, baseline_run_id)
+    previous_latest = store.get_latest_probe_run(slug)
+    config_changed = (
+        existing_source is not None and existing_source.config_hash != profile.config_hash
+    )
+    return _ProbeContext(
+        existing_baseline=existing_baseline,
+        previous_latest=previous_latest,
+        previous_status=None if previous_latest is None else previous_latest.status,
+        config_changed=config_changed,
+        evaluation_baseline=None if config_changed else existing_baseline,
+        conditional_headers=_conditional_headers(
+            baseline_run_id=baseline_run_id,
+            previous_latest=previous_latest,
+            config_changed=config_changed,
+        ),
+    )
+
+
 def _probe_source(
     slug: str,
     profile: SourceProfile,
@@ -138,35 +176,16 @@ def _probe_source(
     strict: bool,
     checked_at: str,
 ) -> CheckSourceResult:
-    existing_source = store.get_source(slug)
-    existing_baseline = _load_metrics(
-        store,
-        None if existing_source is None else existing_source.baseline_run_id,
-    )
-    previous_latest = store.get_latest_probe_run(slug)
-    previous_status = None if previous_latest is None else previous_latest.status
-
-    config_changed = (
-        existing_source is not None and existing_source.config_hash != profile.config_hash
-    )
-    active_baseline = None if config_changed else existing_baseline
-    conditional_headers = _conditional_headers(
-        baseline_run_id=None if existing_source is None else existing_source.baseline_run_id,
-        previous_latest=previous_latest,
-        config_changed=config_changed,
-    )
+    context = _load_probe_context(store, slug, profile)
 
     try:
-        response = transport.fetch(profile, conditional_headers=conditional_headers)
+        response = transport.fetch(profile, conditional_headers=context.conditional_headers)
     except PayloadRejected as exc:
         return _persist_payload_rejected(
             slug,
             profile,
             store=store,
-            evaluation_baseline=active_baseline,
-            existing_baseline=existing_baseline,
-            previous_status=previous_status,
-            config_changed=config_changed,
+            context=context,
             strict=strict,
             checked_at=checked_at,
             exc=exc,
@@ -176,10 +195,7 @@ def _probe_source(
             slug,
             profile,
             store=store,
-            evaluation_baseline=active_baseline,
-            existing_baseline=existing_baseline,
-            previous_status=previous_status,
-            config_changed=config_changed,
+            context=context,
             checked_at=checked_at,
             exc=exc,
         )
@@ -190,12 +206,7 @@ def _probe_source(
             profile,
             store=store,
             response=response,
-            conditional_headers=conditional_headers,
-            previous_latest=previous_latest,
-            previous_status=previous_status,
-            evaluation_baseline=active_baseline,
-            existing_baseline=existing_baseline,
-            config_changed=config_changed,
+            context=context,
             strict=strict,
             checked_at=checked_at,
         )
@@ -205,12 +216,43 @@ def _probe_source(
         profile,
         store=store,
         response=response,
-        previous_status=previous_status,
-        evaluation_baseline=active_baseline,
-        existing_baseline=existing_baseline,
-        config_changed=config_changed,
+        context=context,
         strict=strict,
         checked_at=checked_at,
+    )
+
+
+def _probe_run(
+    slug: str,
+    checked_at: str,
+    *,
+    status: SourceState,
+    http_status: int | None,
+    elapsed_seconds: float,
+    response_bytes: int,
+    not_modified: bool,
+    etag: str | None,
+    last_modified: str | None,
+    metrics: RunMetrics | None,
+    error_message: str | None,
+) -> ProbeRunInsert:
+    """Build one probe-run row from transport fields and optional metrics."""
+    return ProbeRunInsert(
+        slug=slug,
+        checked_at=checked_at,
+        status=status,
+        http_status=http_status,
+        latency_ms=_latency_ms(elapsed_seconds),
+        response_bytes=response_bytes,
+        not_modified=not_modified,
+        etag=etag,
+        last_modified=last_modified,
+        matched_tier=_matched_tier(metrics),
+        item_count=0 if metrics is None else metrics.item_count,
+        field_coverage={} if metrics is None else metrics.field_coverage,
+        skeleton_hash=_skeleton_hash(metrics),
+        skeleton_paths=() if metrics is None else metrics.skeleton_paths,
+        error_message=error_message,
     )
 
 
@@ -220,50 +262,41 @@ def _handle_ok(
     *,
     store: CanaryStore,
     response: HttpResponse,
-    previous_status: SourceState | None,
-    evaluation_baseline: RunMetrics | None,
-    existing_baseline: RunMetrics | None,
-    config_changed: bool,
+    context: _ProbeContext,
     strict: bool,
     checked_at: str,
 ) -> CheckSourceResult:
     extraction = _extract(profile, response.content)
-    metrics = metrics_from_extraction(extraction, run_id=0)
+    metrics = metrics_from_extraction(extraction)
     evaluation = evaluate_extracted(
         profile,
         metrics,
-        baseline=evaluation_baseline,
-        previous_status=previous_status,
+        baseline=context.evaluation_baseline,
+        previous_status=context.previous_status,
         strict=strict,
-        config_changed=config_changed,
+        config_changed=context.config_changed,
     )
-    run = ProbeRunInsert(
-        slug=slug,
-        checked_at=checked_at,
+    run = _probe_run(
+        slug,
+        checked_at,
         status=evaluation.status,
         http_status=response.status_code,
-        latency_ms=_latency_ms(response.elapsed_seconds),
+        elapsed_seconds=response.elapsed_seconds,
         response_bytes=len(response.content),
         not_modified=False,
         etag=response.etag,
         last_modified=response.last_modified,
-        matched_tier=metrics.matched_tier,
-        item_count=metrics.item_count,
-        field_coverage=metrics.field_coverage,
-        skeleton_hash=metrics.skeleton_hash,
-        skeleton_paths=metrics.skeleton_paths,
+        metrics=metrics,
         error_message=_run_error_message(metrics, evaluation),
     )
     return _persist_outcome(
         slug,
-        profile=profile,
+        profile,
         store=store,
-        previous_status=previous_status,
-        existing_baseline=existing_baseline,
+        context=context,
         metrics=metrics,
         evaluation=evaluation,
         run=run,
-        config_changed=config_changed,
     )
 
 
@@ -273,87 +306,112 @@ def _handle_not_modified(
     *,
     store: CanaryStore,
     response: HttpResponse,
-    conditional_headers: Mapping[str, str],
-    previous_latest: ProbeRunRow | None,
-    previous_status: SourceState | None,
-    evaluation_baseline: RunMetrics | None,
-    existing_baseline: RunMetrics | None,
-    config_changed: bool,
+    context: _ProbeContext,
     strict: bool,
     checked_at: str,
 ) -> CheckSourceResult:
-    if not conditional_headers or previous_latest is None:
-        message = "upstream returned HTTP 304 without a conditional request"
-        evaluation = evaluate_unavailable(
-            error_message=message,
-            baseline=evaluation_baseline,
-            config_changed=config_changed,
-        )
-        run = ProbeRunInsert(
-            slug=slug,
-            checked_at=checked_at,
-            status=evaluation.status,
-            http_status=response.status_code,
-            latency_ms=_latency_ms(response.elapsed_seconds),
-            response_bytes=0,
-            not_modified=True,
-            etag=response.etag,
-            last_modified=response.last_modified,
-            matched_tier=None,
-            item_count=0,
-            field_coverage={},
-            skeleton_hash=None,
-            skeleton_paths=(),
-            error_message=message,
-        )
-        return _persist_outcome(
+    previous_latest = context.previous_latest
+    if not context.conditional_headers or previous_latest is None:
+        return _persist_invalid_not_modified(
             slug,
-            profile=profile,
+            profile,
             store=store,
-            previous_status=previous_status,
-            existing_baseline=existing_baseline,
-            metrics=None,
-            evaluation=evaluation,
-            run=run,
-            config_changed=config_changed,
+            response=response,
+            context=context,
+            checked_at=checked_at,
         )
+    return _persist_carried_not_modified(
+        slug,
+        profile,
+        store=store,
+        response=response,
+        context=context,
+        previous_latest=previous_latest,
+        strict=strict,
+        checked_at=checked_at,
+    )
 
+
+def _persist_invalid_not_modified(
+    slug: str,
+    profile: SourceProfile,
+    *,
+    store: CanaryStore,
+    response: HttpResponse,
+    context: _ProbeContext,
+    checked_at: str,
+) -> CheckSourceResult:
+    message = "upstream returned HTTP 304 without a conditional request"
+    evaluation = evaluate_unavailable(
+        error_message=message,
+        baseline=context.evaluation_baseline,
+        config_changed=context.config_changed,
+    )
+    run = _probe_run(
+        slug,
+        checked_at,
+        status=evaluation.status,
+        http_status=response.status_code,
+        elapsed_seconds=response.elapsed_seconds,
+        response_bytes=0,
+        not_modified=True,
+        etag=response.etag,
+        last_modified=response.last_modified,
+        metrics=None,
+        error_message=message,
+    )
+    return _persist_outcome(
+        slug,
+        profile,
+        store=store,
+        context=context,
+        metrics=None,
+        evaluation=evaluation,
+        run=run,
+    )
+
+
+def _persist_carried_not_modified(
+    slug: str,
+    profile: SourceProfile,
+    *,
+    store: CanaryStore,
+    response: HttpResponse,
+    context: _ProbeContext,
+    previous_latest: ProbeRunRow,
+    strict: bool,
+    checked_at: str,
+) -> CheckSourceResult:
     carried = _carried_metrics(previous_latest)
     evaluation = evaluate_extracted(
         profile,
         carried,
-        baseline=evaluation_baseline,
-        previous_status=previous_status,
+        baseline=context.evaluation_baseline,
+        previous_status=context.previous_status,
         strict=strict,
-        config_changed=config_changed,
+        config_changed=context.config_changed,
     )
-    run = ProbeRunInsert(
-        slug=slug,
-        checked_at=checked_at,
+    run = _probe_run(
+        slug,
+        checked_at,
         status=evaluation.status,
         http_status=response.status_code,
-        latency_ms=_latency_ms(response.elapsed_seconds),
+        elapsed_seconds=response.elapsed_seconds,
         response_bytes=0,
         not_modified=True,
         etag=response.etag or previous_latest.etag,
         last_modified=response.last_modified or previous_latest.last_modified,
-        matched_tier=carried.matched_tier,
-        item_count=carried.item_count,
-        field_coverage=carried.field_coverage,
-        skeleton_hash=carried.skeleton_hash,
-        skeleton_paths=carried.skeleton_paths,
+        metrics=carried,
         error_message=_run_error_message(carried, evaluation),
     )
     return _persist_outcome(
         slug,
-        profile=profile,
+        profile,
         store=store,
-        previous_status=previous_status,
-        existing_baseline=existing_baseline,
+        context=context,
         metrics=carried,
         evaluation=evaluation,
         run=run,
-        config_changed=config_changed,
     )
 
 
@@ -362,88 +420,64 @@ def _persist_payload_rejected(
     profile: SourceProfile,
     *,
     store: CanaryStore,
-    evaluation_baseline: RunMetrics | None,
-    existing_baseline: RunMetrics | None,
-    previous_status: SourceState | None,
-    config_changed: bool,
+    context: _ProbeContext,
     strict: bool,
     checked_at: str,
     exc: PayloadRejected,
 ) -> CheckSourceResult:
-    etag = exc.headers.get("etag")
-    last_modified = exc.headers.get("last-modified")
-
     if exc.failure == "parse_error":
-        metrics = RunMetrics(
-            run_id=0,
-            matched_tier=None,
-            item_count=0,
-            field_coverage={},
-            skeleton_hash=None,
-            skeleton_paths=(),
-            failure="parse_error",
-            error_message=str(exc),
-        )
+        metrics: RunMetrics | None = _parse_failure_metrics(str(exc))
         evaluation = evaluate_extracted(
             profile,
             metrics,
-            baseline=evaluation_baseline,
-            previous_status=previous_status,
+            baseline=context.evaluation_baseline,
+            previous_status=context.previous_status,
             strict=strict,
-            config_changed=config_changed,
+            config_changed=context.config_changed,
         )
-        run = ProbeRunInsert(
-            slug=slug,
-            checked_at=checked_at,
-            status=evaluation.status,
-            http_status=exc.status_code,
-            latency_ms=_latency_ms(exc.elapsed_seconds),
-            response_bytes=max(0, exc.response_bytes),
-            not_modified=False,
-            etag=etag,
-            last_modified=last_modified,
-            matched_tier=metrics.matched_tier,
-            item_count=metrics.item_count,
-            field_coverage=metrics.field_coverage,
-            skeleton_hash=metrics.skeleton_hash,
-            skeleton_paths=metrics.skeleton_paths,
-            error_message=_run_error_message(metrics, evaluation),
-        )
+        error_message = _run_error_message(metrics, evaluation)
     else:
+        metrics = None
         evaluation = evaluate_unavailable(
             error_message=str(exc),
-            baseline=evaluation_baseline,
-            config_changed=config_changed,
+            baseline=context.evaluation_baseline,
+            config_changed=context.config_changed,
         )
-        metrics = None
-        run = ProbeRunInsert(
-            slug=slug,
-            checked_at=checked_at,
-            status=evaluation.status,
-            http_status=exc.status_code,
-            latency_ms=_latency_ms(exc.elapsed_seconds),
-            response_bytes=max(0, exc.response_bytes),
-            not_modified=False,
-            etag=etag,
-            last_modified=last_modified,
-            matched_tier=None,
-            item_count=0,
-            field_coverage={},
-            skeleton_hash=None,
-            skeleton_paths=(),
-            error_message=str(exc),
-        )
+        error_message = str(exc)
 
+    run = _probe_run(
+        slug,
+        checked_at,
+        status=evaluation.status,
+        http_status=exc.status_code,
+        elapsed_seconds=exc.elapsed_seconds,
+        response_bytes=max(0, exc.response_bytes),
+        not_modified=False,
+        etag=exc.headers.get("etag"),
+        last_modified=exc.headers.get("last-modified"),
+        metrics=metrics,
+        error_message=error_message,
+    )
     return _persist_outcome(
         slug,
-        profile=profile,
+        profile,
         store=store,
-        previous_status=previous_status,
-        existing_baseline=existing_baseline,
+        context=context,
         metrics=metrics,
         evaluation=evaluation,
         run=run,
-        config_changed=config_changed,
+    )
+
+
+def _parse_failure_metrics(message: str) -> RunMetrics:
+    return RunMetrics(
+        matched_tier=None,
+        item_count=0,
+        field_coverage={},
+        skeleton_hash=None,
+        skeleton_paths=(),
+        failure="parse_error",
+        error_message=message,
     )
 
 
@@ -452,46 +486,37 @@ def _persist_transport_unavailable(
     profile: SourceProfile,
     *,
     store: CanaryStore,
-    evaluation_baseline: RunMetrics | None,
-    existing_baseline: RunMetrics | None,
-    previous_status: SourceState | None,
-    config_changed: bool,
+    context: _ProbeContext,
     checked_at: str,
     exc: TransportUnavailable,
 ) -> CheckSourceResult:
     message = str(exc)
     evaluation = evaluate_unavailable(
         error_message=message,
-        baseline=evaluation_baseline,
-        config_changed=config_changed,
+        baseline=context.evaluation_baseline,
+        config_changed=context.config_changed,
     )
-    run = ProbeRunInsert(
-        slug=slug,
-        checked_at=checked_at,
+    run = _probe_run(
+        slug,
+        checked_at,
         status=evaluation.status,
         http_status=exc.status_code,
-        latency_ms=_latency_ms(exc.elapsed_seconds),
+        elapsed_seconds=exc.elapsed_seconds,
         response_bytes=max(0, exc.response_bytes),
         not_modified=False,
         etag=exc.headers.get("etag"),
         last_modified=exc.headers.get("last-modified"),
-        matched_tier=None,
-        item_count=0,
-        field_coverage={},
-        skeleton_hash=None,
-        skeleton_paths=(),
+        metrics=None,
         error_message=message,
     )
     return _persist_outcome(
         slug,
-        profile=profile,
+        profile,
         store=store,
-        previous_status=previous_status,
-        existing_baseline=existing_baseline,
+        context=context,
         metrics=None,
         evaluation=evaluation,
         run=run,
-        config_changed=config_changed,
     )
 
 
@@ -500,12 +525,10 @@ def _persist_outcome(
     profile: SourceProfile,
     *,
     store: CanaryStore,
-    previous_status: SourceState | None,
-    existing_baseline: RunMetrics | None,
+    context: _ProbeContext,
     metrics: RunMetrics | None,
     evaluation: EvaluationResult,
     run: ProbeRunInsert,
-    config_changed: bool,
 ) -> CheckSourceResult:
     try:
         with store.transaction():
@@ -523,33 +546,23 @@ def _persist_outcome(
                 baseline_run_id=baseline_run_id,
                 updated_at=run.checked_at,
             )
-            for plan in evaluation.events:
-                store.insert_drift_event(
-                    DriftEventInsert(
-                        run_id=run_id,
-                        slug=slug,
-                        detected_at=run.checked_at,
-                        severity=plan.severity,
-                        drift_type=plan.drift_type,
-                        previous_status=previous_status,
-                        current_status=evaluation.status,
-                        previous_skeleton_hash=_skeleton_hash(existing_baseline),
-                        current_skeleton_hash=_skeleton_hash(metrics),
-                        previous_tier=_matched_tier(existing_baseline),
-                        current_tier=_matched_tier(metrics),
-                        added_paths=plan.added_paths,
-                        removed_paths=plan.removed_paths,
-                        details=plan.details,
-                    )
-                )
-    except Exception as exc:
+            _insert_drift_events(
+                store,
+                slug=slug,
+                run=run,
+                run_id=run_id,
+                metrics=metrics,
+                evaluation=evaluation,
+                context=context,
+            )
+    except Exception as exc:  # noqa: BLE001 - report persistence failures as unavailable
         return CheckSourceResult(
             slug=slug,
             status="unavailable",
             exit_code=EXIT_UNAVAILABLE,
             run_id=None,
             error_message=_storage_error_message(exc),
-            config_changed=config_changed,
+            config_changed=context.config_changed,
         )
 
     return CheckSourceResult(
@@ -558,8 +571,39 @@ def _persist_outcome(
         exit_code=evaluation.exit_code,
         run_id=run_id,
         error_message=run.error_message,
-        config_changed=config_changed,
+        config_changed=context.config_changed,
     )
+
+
+def _insert_drift_events(
+    store: CanaryStore,
+    *,
+    slug: str,
+    run: ProbeRunInsert,
+    run_id: int,
+    metrics: RunMetrics | None,
+    evaluation: EvaluationResult,
+    context: _ProbeContext,
+) -> None:
+    for plan in evaluation.events:
+        store.insert_drift_event(
+            DriftEventInsert(
+                run_id=run_id,
+                slug=slug,
+                detected_at=run.checked_at,
+                severity=plan.severity,
+                drift_type=plan.drift_type,
+                previous_status=context.previous_status,
+                current_status=evaluation.status,
+                previous_skeleton_hash=_skeleton_hash(context.existing_baseline),
+                current_skeleton_hash=_skeleton_hash(metrics),
+                previous_tier=_matched_tier(context.existing_baseline),
+                current_tier=_matched_tier(metrics),
+                added_paths=plan.added_paths,
+                removed_paths=plan.removed_paths,
+                details=plan.details,
+            )
+        )
 
 
 def _conditional_headers(
@@ -598,7 +642,6 @@ def _load_metrics(store: CanaryStore, run_id: int | None) -> RunMetrics | None:
 
 def _metrics_from_run_row(row: ProbeRunRow) -> RunMetrics:
     return RunMetrics(
-        run_id=row.run_id,
         matched_tier=row.matched_tier,
         item_count=row.item_count,
         field_coverage=dict(row.field_coverage),
@@ -611,7 +654,6 @@ def _metrics_from_run_row(row: ProbeRunRow) -> RunMetrics:
 
 def _carried_metrics(previous: ProbeRunRow) -> RunMetrics:
     return RunMetrics(
-        run_id=0,
         matched_tier=previous.matched_tier,
         item_count=previous.item_count,
         field_coverage=dict(previous.field_coverage),

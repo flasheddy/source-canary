@@ -7,7 +7,7 @@ from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, cast
 
 import httpx
 import pytest
@@ -340,7 +340,7 @@ def test_changed_skeleton_rotates_baseline_and_logs_event(
         ]
     )
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         return next(responses)
 
     with _transport_for(config, handler) as (transport, _clock):
@@ -395,7 +395,7 @@ def test_304_after_changed_evaluates_healthy_without_duplicate_event(
         ]
     )
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         return next(responses)
 
     last_result: CheckBatchResult | None = None
@@ -437,7 +437,7 @@ def test_304_after_degraded_stays_degraded_with_one_warning_event(
         ]
     )
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         return next(responses)
 
     with _transport_for(config, handler) as (transport, _clock):
@@ -547,7 +547,7 @@ def test_broken_fedreg_fixture_persists_run_and_event(
     config: CanaryConfig,
     store: CanaryStore,
 ) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         return _json_ok("fedreg_documents_broken_schema.json", etag='"fedreg-v1"')
 
     with _transport_for(config, handler) as (transport, _clock):
@@ -639,7 +639,7 @@ def test_payload_rejected_parse_error_is_broken(
     payload = b"payload-secret-marker not-json"
     etag = '"secret-etag-value"'
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
             headers={"content-type": "application/json", "etag": etag},
@@ -691,7 +691,7 @@ def test_payload_rejected_transport_unavailable_is_unavailable(
 ) -> None:
     payload = b"%PDF-1.7 synthetic binary payload"
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
             headers={"content-type": "application/pdf", "etag": '"binary-etag"'},
@@ -921,7 +921,7 @@ def test_two_identical_degraded_runs_insert_one_drift_event(
         ]
     )
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         return next(responses)
 
     last_result: CheckBatchResult | None = None
@@ -1159,33 +1159,42 @@ def test_304_without_previous_run_is_unavailable(
 
 
 @pytest.mark.parametrize(
-    ("now", "expected_checked_at", "expected_report_date"),
+    "case",
     [
-        (
-            datetime(2026, 1, 2, 5, 4, 5, tzinfo=timezone(timedelta(hours=2))),
-            "2026-01-02T03:04:05Z",
-            "2026-01-02",
+        pytest.param(
+            (
+                datetime(2026, 1, 2, 5, 4, 5, tzinfo=timezone(timedelta(hours=2))),
+                "2026-01-02T03:04:05Z",
+                "2026-01-02",
+            ),
+            id="positive-offset",
         ),
-        (
-            datetime(2026, 1, 2, 3, 4, 5),
-            "2026-01-02T03:04:05Z",
-            "2026-01-02",
+        pytest.param(
+            (
+                datetime.fromisoformat("2026-01-02T03:04:05"),
+                "2026-01-02T03:04:05Z",
+                "2026-01-02",
+            ),
+            id="naive",
         ),
-        (
-            datetime(2026, 1, 1, 23, 30, 0, tzinfo=timezone(timedelta(hours=-2))),
-            "2026-01-02T01:30:00Z",
-            "2026-01-02",
+        pytest.param(
+            (
+                datetime(2026, 1, 1, 23, 30, 0, tzinfo=timezone(timedelta(hours=-2))),
+                "2026-01-02T01:30:00Z",
+                "2026-01-02",
+            ),
+            id="negative-offset",
         ),
     ],
 )
 def test_injected_now_is_normalized_to_utc(
     config: CanaryConfig,
     store: CanaryStore,
-    now: datetime,
-    expected_checked_at: str,
-    expected_report_date: str,
+    case: tuple[datetime, str, str],
 ) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
+    now, expected_checked_at, expected_report_date = case
+
+    def handler(_request: httpx.Request) -> httpx.Response:
         return _json_ok("fedreg_documents_healthy.json")
 
     with _transport_for(config, handler) as (transport, _clock):
@@ -1210,7 +1219,7 @@ def test_broken_error_messages_do_not_leak_payload_or_header_values(
 ) -> None:
     etag = '"sensitive-fixture-etag"'
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         return _json_ok("fedreg_documents_broken_schema.json", etag=etag)
 
     with _transport_for(config, handler) as (transport, _clock):
@@ -1239,21 +1248,30 @@ def test_broken_error_messages_do_not_leak_payload_or_header_values(
 
 
 @pytest.mark.parametrize(
-    ("updates", "payload"),
+    "case",
     [
         pytest.param(
-            {"items_mode": "columnar"},
-            {"results": {"first": ["a", "b"], "second": ["a"]}},
+            cast(
+                "tuple[dict[str, object], dict[str, object]]",
+                (
+                    {"items_mode": "columnar"},
+                    {"results": {"first": ["a", "b"], "second": ["a"]}},
+                ),
+            ),
             id="ragged-columnar",
         ),
         pytest.param(
-            {},
-            {"results": [1, 2]},
+            cast(
+                "tuple[dict[str, object], dict[str, object]]",
+                ({}, {"results": [1, 2]}),
+            ),
             id="non-dict-items",
         ),
         pytest.param(
-            {},
-            {"results": {"unexpected": "mapping"}},
+            cast(
+                "tuple[dict[str, object], dict[str, object]]",
+                ({}, {"results": {"unexpected": "mapping"}}),
+            ),
             id="non-list-container",
         ),
     ],
@@ -1261,12 +1279,12 @@ def test_broken_error_messages_do_not_leak_payload_or_header_values(
 def test_unusable_json_shapes_are_schema_validation_failed_not_cardinality(
     config: CanaryConfig,
     store: CanaryStore,
-    updates: dict[str, object],
-    payload: dict[str, object],
+    case: tuple[dict[str, object], dict[str, object]],
 ) -> None:
+    updates, payload = case
     profile_config = _with_source_update(config, FEDREG, **updates)
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
             headers={"content-type": "application/json"},
@@ -1298,18 +1316,18 @@ def test_unusable_json_shapes_are_schema_validation_failed_not_cardinality(
 
 
 @pytest.mark.parametrize(
-    ("prior_status", "prior_http_status"),
+    "case",
     [
-        pytest.param("broken", 200, id="broken"),
-        pytest.param("unavailable", None, id="unavailable"),
+        pytest.param(("broken", 200), id="broken"),
+        pytest.param(("unavailable", None), id="unavailable"),
     ],
 )
 def test_unsolicited_304_after_broken_or_unavailable_is_unavailable(
     config: CanaryConfig,
     store: CanaryStore,
-    prior_status: SourceState,
-    prior_http_status: int | None,
+    case: tuple[SourceState, int | None],
 ) -> None:
+    prior_status, prior_http_status = case
     requests: list[httpx.Request] = []
     responses = iter(
         [
@@ -1549,7 +1567,7 @@ def test_deeply_nested_json_is_broken_with_a_persisted_run(
     # interpreter: 3.14 raised its C-stack limit well beyond 10_000 levels.
     payload = (b"[" * 1_000_000) + b"0" + (b"]" * 1_000_000)
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
             headers={"content-type": "application/json"},

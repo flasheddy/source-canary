@@ -36,7 +36,6 @@ type _BaselineAction = Literal["set_current", "preserve"]
 class RunMetrics:
     """Metrics for one probe run, independent of HTTP or storage details."""
 
-    run_id: int
     matched_tier: int | None
     item_count: int
     field_coverage: Mapping[str, float]
@@ -67,10 +66,9 @@ class EvaluationResult:
     baseline_action: _BaselineAction
 
 
-def metrics_from_extraction(result: ExtractionResult, *, run_id: int) -> RunMetrics:
-    """Snapshot an extraction result under a probe run identifier."""
+def metrics_from_extraction(result: ExtractionResult) -> RunMetrics:
+    """Snapshot an extraction result for evaluation."""
     return RunMetrics(
-        run_id=run_id,
         matched_tier=result.matched_tier,
         item_count=result.item_count,
         field_coverage=dict(result.field_coverage),
@@ -161,8 +159,10 @@ def evaluate_unavailable(
 
     ``error_message`` is expected to be a diagnostic already sanitized by the
     transport boundary; raw response bodies and header values must never be
-    passed here.
+    passed here. ``baseline`` is accepted for call-site symmetry with
+    ``evaluate_extracted``; unavailability never consults it.
     """
+    del baseline
     events: list[DriftEventPlan] = []
     if config_changed:
         events.append(_config_changed_event())
@@ -195,8 +195,8 @@ def _broken_event(
             "parse_error",
             "critical",
             f"parse_error: {message}",
-            baseline,
-            current,
+            baseline=baseline,
+            current=current,
         )
 
     if current.failure == "no_tier_match" or current.matched_tier is None:
@@ -205,8 +205,8 @@ def _broken_event(
             "no_tier_match",
             "critical",
             f"no_tier_match: {message}",
-            baseline,
-            current,
+            baseline=baseline,
+            current=current,
         )
 
     failing_required = [
@@ -227,8 +227,8 @@ def _broken_event(
             "schema_validation_failed",
             "critical",
             details,
-            baseline,
-            current,
+            baseline=baseline,
+            current=current,
         )
 
     if current.item_count < profile.min_items or current.item_count > profile.max_items:
@@ -240,8 +240,8 @@ def _broken_event(
             "cardinality_out_of_bounds",
             "critical",
             details,
-            baseline,
-            current,
+            baseline=baseline,
+            current=current,
         )
 
     if current.skeleton_hash is None:
@@ -253,8 +253,8 @@ def _broken_event(
             "schema_validation_failed",
             "critical",
             details,
-            baseline,
-            current,
+            baseline=baseline,
+            current=current,
         )
 
     return None
@@ -297,13 +297,14 @@ def _degradation_event(
 
     primary = conditions[0][0]
     details = f"item_count={current.item_count}; " + "; ".join(detail for _, detail in conditions)
-    return _state_event(primary, "warning", details, baseline, current)
+    return _state_event(primary, "warning", details, baseline=baseline, current=current)
 
 
 def _state_event(
     drift_type: DriftType,
     severity: Severity,
     details: str,
+    *,
     baseline: RunMetrics | None,
     current: RunMetrics,
 ) -> DriftEventPlan:
