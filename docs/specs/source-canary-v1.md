@@ -3,7 +3,7 @@
 - **Status:** Final (Gate 1 — Approved; Amendment 1)
 - **Version:** `0.1.0`
 - **Package:** `source-canary` (`python -m source_canary` / `source-canary`)
-- **Target Runtime:** Python `>=3.12`
+- **Target Runtime:** Python `>=3.13`
 
 ---
 
@@ -60,7 +60,11 @@ flowchart TD
 │   ├── artifacts.py                # Atomic writers for sources.json, changes.json, reports/YYYY-MM-DD.md
 │   ├── cli.py                      # argparse CLI (validate, check, report, list)
 │   ├── config.py                   # tomllib loader, .env interpolation, header/URL & allowlist validation
-│   ├── db.py                       # sqlite3 schema, user_version check, transactional queries & drift dedupe
+│   ├── db.py                       # Stable storage façade; re-exports the modules below
+│   ├── db_errors.py                # Storage exception hierarchy (StorageError and subclasses)
+│   ├── db_rows.py                  # Row models, JSON column codecs, drift-signature matching
+│   ├── db_schema.py                # user_version, DDL, table columns, and select projections
+│   ├── db_store.py                 # Connection lifecycle, transactions, queries, drift dedupe
 │   ├── evaluator.py                # Unified 5-state evaluator (200 & 304), baseline rotation, drift diffing
 │   ├── exit_codes.py               # Canonical exit codes (0, 1, 3, 64, 69) & batch precedence resolver
 │   ├── extract.py                  # Tiered HTML/JSON extraction, columnar validation, skeleton hashing
@@ -461,7 +465,7 @@ required = false
 
 ### 8.1 Database Initialization & `PRAGMA user_version` Protocol
 
-Upon opening `canary.db`, `src/source_canary/db.py` executes the following initialization sequence:
+Upon opening `canary.db`, the storage layer (`src/source_canary/db.py`, backed by `db_store.py` and `db_schema.py`) executes the following initialization sequence:
 
 1. Enable foreign keys and WAL mode:
    ```sql
@@ -473,7 +477,7 @@ Upon opening `canary.db`, `src/source_canary/db.py` executes the following initi
    - If `user_version == 1`: proceed without re-writing `user_version` (verifying required tables exist).
    - If `user_version > 1` or `< 0`: close the connection immediately and raise a storage version incompatibility error (mapped to `EXIT_UNAVAILABLE = 69`).
 
-Every table, column order, type, nullability constraint, foreign key action, and check constraint below must be declared verbatim in `src/source_canary/db.py` and asserted in tests.
+Every table, column order, type, nullability constraint, foreign key action, and check constraint below must be declared verbatim in `src/source_canary/db_schema.py` and asserted in tests.
 
 ### 8.2 Table: `sources`
 

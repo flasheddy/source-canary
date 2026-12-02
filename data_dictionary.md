@@ -4,15 +4,15 @@ This document defines the persistence schema and generated artifact contracts fo
 
 ## 1. `canary.db`
 
-`canary.db` is the default SQLite database for `check`, `report`, and `list`. The preview recipe uses the separate `canary-preview.db`.
+`canary.db` is the default SQLite database for `check`, `report`, and `list`. `check` opens it read-write; `report` and `list` open an existing file read-only. The preview recipe uses the separate `canary-preview.db`.
 
 ### 1.1 `PRAGMA user_version` protocol
 
-Every connection opens with `PRAGMA foreign_keys = ON` and `PRAGMA journal_mode = WAL`, then reads `PRAGMA user_version` before doing anything else:
+Writable connections (`check`) open with `PRAGMA foreign_keys = ON` and `PRAGMA journal_mode = WAL`; read-only connections (`report`, `list`) use SQLite URI mode `mode=ro`, set foreign keys, and do not change the journal mode. Both read `PRAGMA user_version` before doing anything else:
 
 | `user_version` | Action |
 | :--- | :--- |
-| `0` | Create the three tables with `CREATE TABLE IF NOT EXISTS` inside a transaction, then set `PRAGMA user_version = 1`. |
+| `0` | A writable connection creates the three tables with `CREATE TABLE IF NOT EXISTS` inside a transaction, then sets `PRAGMA user_version = 1`. A read-only connection fails without modifying the file. |
 | `1` | Verify that `sources`, `probe_runs`, and `drift_events` exist. Do not rewrite the version. |
 | Any other value | Close the connection and fail with a version error. The CLI maps this storage failure to exit code `69`. |
 
@@ -278,7 +278,7 @@ The state counts plus `unprobed` always equal `total`.
 
 ## 3. `out/changes.json`
 
-The deduplicated drift and state-change feed. `check` and default `report` rewrite it; historical `report --date` does not.
+The cumulative, deduplicated drift and incident log. `check` and default `report` rewrite it; historical `report --date` does not. Events may be older than `report_date`, and healthy recoveries are not appended as events.
 
 ### 3.1 Top-level fields
 
@@ -357,7 +357,7 @@ The daily Markdown report is named after the UTC report date. It has one top-lev
 | `## Field Coverage` | One row per configured field per source, with coverage and requirement. |
 | `## Drift & Incident Log` | Chronological event sections for the report date, or a sentence stating that no events were recorded. |
 
-`Overall Status` is `blocked` when any source is `broken`, `unavailable`, or `unprobed`; `caution` when any source is `degraded`; otherwise `ok`.
+`Overall Status` is `blocked` when any enabled source is `broken`, `unavailable`, or `unprobed`; `caution` when any enabled source is `degraded`; otherwise `ok`. Disabled sources remain listed in the report but do not affect overall status.
 
 ### 4.2 Health matrix columns
 
