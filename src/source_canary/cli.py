@@ -121,6 +121,7 @@ def main(
 
     command = getattr(args, "command", None)
     if command is None:
+        parser.print_help()
         return EXIT_SUCCESS
 
     moment = datetime.now(UTC) if now is None else now

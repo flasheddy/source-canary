@@ -200,8 +200,9 @@ def test_help_exits_success(capsys: pytest.CaptureFixture[str]) -> None:
     assert "usage:" in capsys.readouterr().out.lower()
 
 
-def test_no_args_exits_success() -> None:
+def test_no_args_prints_help_and_exits_success(capsys: pytest.CaptureFixture[str]) -> None:
     assert main([]) == EXIT_SUCCESS
+    assert "usage:" in capsys.readouterr().out.lower()
 
 
 def test_version_exits_success(capsys: pytest.CaptureFixture[str]) -> None:
